@@ -2,8 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:haowai/account.dart';
 import 'package:haowai/api.dart';
 import 'package:haowai/board_store.dart';
+import 'package:haowai/groups.dart';
 import 'package:haowai/model.dart';
 import 'package:haowai/cloud_store.dart';
 import 'package:haowai/sync_engine.dart';
@@ -33,7 +35,11 @@ class _FakeApi extends Api {
   DeleteOutcome Function(String id, int baseVersion)? onDelete;
 
   @override
-  Future<PullData> pull({required int since, required String epoch}) async {
+  Future<PullData> pull({
+    required String group,
+    required int since,
+    required String epoch,
+  }) async {
     return pullData ??
         const PullData(items: [], rev: 0, epoch: 'e', full: false, now: 1);
   }
@@ -41,9 +47,11 @@ class _FakeApi extends Api {
   @override
   Future<PutOutcome> putBlock(
     Block block, {
+    required String groupId,
     required int baseVersion,
     required int updatedAt,
     required String updatedBy,
+    bool allowOthers = true,
   }) async {
     pushed.add(block.id);
     final handler = onPut;
@@ -65,6 +73,7 @@ class _FakeApi extends Api {
   @override
   Future<DeleteOutcome> deleteBlock(
     String id, {
+    required String groupId,
     required int baseVersion,
     required int updatedAt,
     required String updatedBy,
@@ -86,8 +95,32 @@ Future<CloudStore> _cloud(Directory dir) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUp(() {
+  setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    await accountStore.signIn(
+      const Account(
+        memberId: 'yyn',
+        username: '测试',
+        initials: 'yyn',
+        token: 'test-token',
+      ),
+    );
+    groupStore.applyRaw({
+      'groups': [
+        {
+          'id': 'public',
+          'name': '公共群组',
+          'kind': 'public',
+          'role': 'member',
+          'visible': true,
+        },
+      ],
+    });
+  });
+
+  tearDown(() async {
+    await accountStore.clear();
+    groupStore.reset();
   });
 
   test('本机新建、排序、删除都落盘，重开还在', () async {
@@ -215,7 +248,7 @@ void main() {
     final file = File('${dir.path}/board.json');
     await file.writeAsString(
       jsonEncode({
-        'schema': 5,
+        'schema': 6,
         'device': 'future',
         'blocks': <Map<String, dynamic>>[],
       }),
@@ -226,7 +259,7 @@ void main() {
     expect(store.saveError, contains('更高版本'));
     expect(store.readOnly, isTrue);
     expect(
-      dir.listSync().whereType<File>().any((f) => f.path.contains('.newer-5-')),
+      dir.listSync().whereType<File>().any((f) => f.path.contains('.newer-6-')),
       isTrue,
     );
 
@@ -294,6 +327,7 @@ void main() {
       body: '',
       times: const [BlockTime(start: 1000)],
     );
+    await store.setGroup(block.id, 'public');
     store.markUploaded(block.id, 3);
     await store.delete(block.id);
 
@@ -320,6 +354,7 @@ void main() {
       times: const [BlockTime(start: 1000)],
     );
     final api = _FakeApi();
+    await store.setGroup(block.id, 'public');
     api.onPut = (b, base) => PutOutcome(
       conflict: true,
       item: RemoteBlock(
@@ -420,7 +455,7 @@ void main() {
     expect(store.blocks, isEmpty);
     expect(engine.cloudItems.single.tag, CloudTag.added);
     expect(engine.cloudItems.single.block!.title, '服务器公告');
-    expect(store.cursor, 3);
+    expect(store.cursorFor('public'), 3);
 
     await engine.adopt('r1');
     expect(store.blocks.single.title, '服务器公告');
@@ -572,6 +607,7 @@ void main() {
       body: '',
       times: const [BlockTime(start: 1000)],
     );
+    await store.setGroup(block.id, 'public');
     store.markUploaded(block.id, 1);
     cloud.putRemote(
       RemoteBlock(
@@ -666,6 +702,7 @@ void main() {
         body: '',
         times: [BlockTime(start: start)],
       );
+      await store.setGroup(b.id, 'public');
       store.markUploaded(b.id, 1);
       cloud.putRemote(
         RemoteBlock(

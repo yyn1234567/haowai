@@ -6,7 +6,7 @@ import 'api.dart';
 import 'image_store.dart';
 import 'image_preview.dart';
 
-// 公告图片：单张按完整比例，多张横向缩略图。
+// 公告图片：单张按完整比例，多张横向缩略图
 class BlockImages extends StatelessWidget {
   const BlockImages({
     super.key,

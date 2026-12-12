@@ -18,7 +18,7 @@ class UpdateCancelled implements Exception {
   const UpdateCancelled();
 }
 
-// 蓝奏云分享页 -> 直链解析，以及把直链下载成文件。
+// 蓝奏云分享页 -> 直链解析，以及把直链下载成文件
 class LanzouResolver {
   LanzouResolver({http.Client? client, this.log})
     : _client = client ?? http.Client();

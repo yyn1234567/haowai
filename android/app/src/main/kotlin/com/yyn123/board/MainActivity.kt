@@ -114,6 +114,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "calendarRequestPermission" -> requestCalendarPermission(result)
                     "calendarOpenSettings" -> result.success(openAppSettings())
+                    "deviceId" -> result.success(deviceId())
                     else -> result.notImplemented()
                 }
             }
@@ -153,6 +154,15 @@ class MainActivity : FlutterActivity() {
             grantResults.all { it == PackageManager.PERMISSION_GRANTED } &&
             CalendarReminderScheduler.hasPermission(this)
         result?.success(if (granted) "granted" else "denied")
+    }
+
+    // 账号绑定用的设备号：同一台手机重装后保持不变。
+    private fun deviceId(): String {
+        return try {
+            Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private fun openAppSettings(): Boolean {

@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' show ImageFilter, PathMetric;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'account.dart';
 import 'api.dart';
 import 'app_dialog.dart';
 import 'block_images.dart';
@@ -13,13 +16,17 @@ import 'cloud_page.dart';
 import 'cloud_store.dart';
 import 'display_settings.dart';
 import 'edit_page.dart';
+import 'groups.dart';
+import 'groups_page.dart';
+import 'hidden_store.dart';
 import 'image_store.dart';
 import 'model.dart';
 import 'native.dart';
+import 'onboarding_page.dart';
 import 'popup_flow.dart';
 import 'preview_page.dart';
+import 'profile_page.dart';
 import 'reminder.dart';
-import 'settings_page.dart';
 import 'status.dart';
 import 'sync_engine.dart';
 import 'theme.dart';
@@ -79,6 +86,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   int _failStreak = 0;
   DateTime _nextSyncAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _creating = false;
+  bool _guide = !accountStore.guideSeen && accountStore.online;
 
   @override
   void initState() {
@@ -88,6 +96,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     bodyDisplayController.addListener(_onBodyDisplayChanged);
     boardStore.addListener(_onStoreChanged);
     syncEngine.addListener(_onEngineChanged);
+    hiddenStore.addListener(_onHiddenChanged);
     _reminderRev = reminderStore.calendarRevision;
     _boot();
   }
@@ -111,6 +120,10 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   }
 
   void _onBodyDisplayChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onHiddenChanged() {
     if (mounted) setState(() {});
   }
 
@@ -273,6 +286,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     bodyDisplayController.removeListener(_onBodyDisplayChanged);
     boardStore.removeListener(_onStoreChanged);
     syncEngine.removeListener(_onEngineChanged);
+    hiddenStore.removeListener(_onHiddenChanged);
     _statusTimer?.cancel();
     _clockTimer?.cancel();
     _calendarDebounce?.cancel();
@@ -337,15 +351,19 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     _booted = true;
     _lastTickNow = _nowSec;
     _startSyncTimer();
+    // 老账号升级后补绑当前手机
+    unawaited(_bindDevice());
     // 第一次同步显示「同步中」，避免用户不知道数据在更新。
     await _sync();
     if (!mounted) return;
-    // 首页弹窗优先于更新提示：管理员发的公告先看，再问要不要更新。
-    await PopupFlow(
-      api: _api,
-      device: boardStore.deviceId,
-    ).showPending(context);
-    await _checkUpdate();
+    if (accountStore.online) {
+      // 首页弹窗优先于更新提示：管理员发的公告先看，再问要不要更新。
+      await PopupFlow(
+        api: _api,
+        device: boardStore.deviceId,
+      ).showPending(context);
+      await _checkUpdate();
+    }
   }
 
   // 前台每 4 分钟同步一次；失败按 1/2/4/8/15 分钟退避，退到后台暂停。
@@ -414,6 +432,10 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   // 后台定时同步用 silent：只在失败时亮状态条，成功就安静地收尾。
   Future<void> _sync({bool silent = false}) async {
     if (!mounted) return;
+    if (!accountStore.online) {
+      _setStatus(AppStatus.offline);
+      return;
+    }
     if (!silent) _setStatus(AppStatus.connecting, autoClear: false);
     await syncEngine.sync();
     if (!mounted) return;
@@ -531,10 +553,41 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     if (changed == true) unawaited(_sync());
   }
 
-  Future<void> _openSettings() async {
+  Future<void> _bindDevice() async {
+    if (!accountStore.online) return;
+    var device = await Native.deviceId();
+    if (device.isEmpty) device = boardStore.deviceId;
+    try {
+      await _api.bindDevice(device);
+    } on ApiException catch (e) {
+      if (mounted) _snack(e.message);
+    } catch (_) {}
+  }
+
+  Future<void> _openGroups() async {
+    await Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => const GroupsPage()));
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _openProfile() async {
+    if (_guide) {
+      setState(() => _guide = false);
+      await accountStore.markGuideSeen();
+    }
+    if (!mounted) return;
+    if (accountStore.offline) {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const OnboardingPage(canCancel: true),
+        ),
+      );
+      if (mounted) setState(() {});
+      return;
+    }
     await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => SettingsPage(
+        builder: (_) => ProfilePage(
           api: _api,
           currentVersion: _version,
           onCheckUpdate: () => _checkUpdate(manual: true),
@@ -559,7 +612,19 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     final block = item.block;
     if (block == null) return;
     final onlyCloud = item.tag == CloudTag.added;
-    final actions = <PreviewAction>[];
+    final hidden = hiddenStore.contains(item.id);
+    final actions = <PreviewAction>[
+      PreviewAction(
+        label: hidden ? '取消隐藏' : '隐藏',
+        onPressed: () async {
+          if (hidden) {
+            await hiddenStore.unhide(item.id);
+          } else {
+            await hiddenStore.hide(item.id);
+          }
+        },
+      ),
+    ];
     switch (item.tag) {
       case CloudTag.added:
         actions.add(
@@ -633,7 +698,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     final ok = await showAppConfirm(
       context,
       title: '删除本机这条？',
-      message: '云端已经删除了它，删除后本机也不再保留。',
+      message: '云端已经删除了它，删除后本机也不再保留',
       confirmLabel: '删除',
       destructive: true,
     );
@@ -666,68 +731,138 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final cloudItems = syncEngine.cloudItems;
-    return Scaffold(
-      appBar: AppBar(
-        titleSpacing: AppSpace.gutter,
-        title: GestureDetector(
-          onTap: _openSettings,
-          behavior: HitTestBehavior.opaque,
-          child: const Padding(
-            padding: EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              '号外',
-              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
-            ),
-          ),
-        ),
-        actions: [
-          ValueListenableBuilder<AppStatus>(
-            valueListenable: _status,
-            builder: (_, status, _) => _StatusBadge(
-              status: status,
-              onTap: status == AppStatus.failed ? _showSyncError : null,
-            ),
-          ),
-          const SizedBox(width: AppSpace.m),
-        ],
-        bottom: _HomeTabs(
-          tab: _tab,
-          cloudCount: cloudItems.length,
-          onChanged: (i) => setState(() => _tab = i),
-        ),
-      ),
-      body: IndexedStack(
-        index: _tab,
-        children: [
-          _buildMine(),
-          if (_loading)
-            const Center(child: CircularProgressIndicator(strokeWidth: 2))
-          else
-            CloudPage(
-              items: cloudItems,
-              nowSec: _nowSec,
-              onRefresh: () => _sync(),
-              onOpen: _openCloudPreview,
-              onRemoveLocal: _removeCloudLocal,
-              onKeepLocal: _keepCloudLocal,
-              conflicts: boardStore.conflicts,
-              onClearConflicts: _clearConflicts,
-            ),
-        ],
-      ),
-      floatingActionButton: _tab == 0
-          ? Padding(
-              padding: const EdgeInsets.only(right: 6, bottom: 8),
-              child: FloatingActionButton(
-                onPressed: () {
-                  unawaited(HapticFeedback.lightImpact());
-                  _openEditor();
-                },
-                shape: const CircleBorder(),
-                child: const Icon(Icons.add, size: 30),
+    return Stack(
+      children: [
+        Scaffold(
+          appBar: AppBar(
+            titleSpacing: AppSpace.gutter,
+            title: GestureDetector(
+              onTap: _openProfile,
+              behavior: HitTestBehavior.opaque,
+              child: const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text(
+                  '号外',
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+                ),
               ),
-            )
-          : null,
+            ),
+            actions: [
+              IconButton(
+                tooltip: '群组',
+                onPressed: _openGroups,
+                icon: const Icon(Icons.groups_outlined, size: 22),
+              ),
+              ValueListenableBuilder<AppStatus>(
+                valueListenable: _status,
+                builder: (_, status, _) => _StatusBadge(
+                  status: status,
+                  onTap: status == AppStatus.failed ? _showSyncError : null,
+                ),
+              ),
+              const SizedBox(width: AppSpace.m),
+            ],
+            bottom: _HomeTabs(
+              tab: _tab,
+              cloudCount: cloudItems.length,
+              onChanged: (i) => setState(() => _tab = i),
+            ),
+          ),
+          body: IndexedStack(
+            index: _tab,
+            children: [
+              _buildMine(),
+              if (_loading)
+                const Center(child: CircularProgressIndicator(strokeWidth: 2))
+              else
+                CloudPage(
+                  items: cloudItems,
+                  nowSec: _nowSec,
+                  onRefresh: () => _sync(),
+                  onOpen: _openCloudPreview,
+                  onRemoveLocal: _removeCloudLocal,
+                  onKeepLocal: _keepCloudLocal,
+                  hiddenIds: hiddenStore.ids,
+                  onHide: (id) async {
+                    await hiddenStore.hide(id);
+                    if (mounted) setState(() {});
+                  },
+                  onUnhide: (id) async {
+                    await hiddenStore.unhide(id);
+                    if (mounted) setState(() {});
+                  },
+                  groupNameOf: groupStore.nameOf,
+                  conflicts: boardStore.conflicts,
+                  onClearConflicts: _clearConflicts,
+                ),
+            ],
+          ),
+          floatingActionButton: _tab == 0
+              ? Padding(
+                  padding: const EdgeInsets.only(right: 6, bottom: 8),
+                  child: FloatingActionButton(
+                    onPressed: () {
+                      unawaited(HapticFeedback.lightImpact());
+                      _openEditor();
+                    },
+                    shape: const CircleBorder(),
+                    child: const Icon(Icons.add, size: 30),
+                  ),
+                )
+              : null,
+        ),
+        if (_guide) _buildGuide(context),
+      ],
+    );
+  }
+
+  // 第一次登录的引导：背景虚化 + 指向左上角标题的曲虚线
+  Widget _buildGuide(BuildContext context) {
+    final colors = AppColors.of(context);
+    final top = MediaQuery.paddingOf(context).top;
+    final width = MediaQuery.sizeOf(context).width;
+    final start = Offset(width * 0.62, top + 220);
+    final end = Offset(88, top + 46);
+    return Positioned.fill(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _openProfile,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 4, sigmaY: 4),
+                child: ColoredBox(color: Colors.black.withValues(alpha: 0.08)),
+              ),
+            ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: CustomPaint(
+                  painter: _GuideArrowPainter(
+                    start: start,
+                    end: end,
+                    color: colors.primaryButton,
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              left: start.dx - 8,
+              top: start.dy + 16,
+              child: IgnorePointer(
+                child: Text(
+                  '点这里进入个人中心',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: colors.primaryButton,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1265,7 +1400,7 @@ class _BodyPreview extends StatelessWidget {
   final BodyDisplayMode mode;
   final int lines;
 
-  // 同一段文字、同一宽度和字号只量一次行数；滚动和重建时不再跑 TextPainter。
+  // 同一段文字、同一宽度和字号只量一次行数；滚动和重建时不再跑 TextPainter
   static final Map<String, int> _lineCache = {};
   static final List<String> _lineCacheOrder = [];
 
@@ -1311,7 +1446,7 @@ class _BodyPreview extends StatelessWidget {
           Directionality.of(context),
         );
 
-        // 不超过 8 行完整显示；超过 8 行才折叠到 5 行，第 6 行渐隐。
+        // 不超过 8 行完整显示；超过 8 行时折叠到 5 行，第 6 行渐隐
         final int cap;
         if (mode == BodyDisplayMode.lines) {
           cap = lines;
@@ -1346,4 +1481,61 @@ class _BodyPreview extends StatelessWidget {
       },
     );
   }
+}
+
+// 引导用的曲虚线：从屏幕中间指向左上角标题，末端带箭头
+class _GuideArrowPainter extends CustomPainter {
+  const _GuideArrowPainter({
+    required this.start,
+    required this.end,
+    required this.color,
+  });
+
+  final Offset start;
+  final Offset end;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..moveTo(start.dx, start.dy)
+      ..cubicTo(
+        start.dx - 90,
+        start.dy - 170,
+        end.dx + 150,
+        end.dy + 180,
+        end.dx,
+        end.dy,
+      );
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.4
+      ..strokeCap = StrokeCap.round;
+    PathMetric? last;
+    for (final metric in path.computeMetrics()) {
+      last = metric;
+      var distance = 0.0;
+      while (distance < metric.length) {
+        final next = math.min(distance + 8, metric.length);
+        canvas.drawPath(metric.extractPath(distance, next), paint);
+        distance = next + 6;
+      }
+    }
+    final tangent = last?.getTangentForOffset(last.length);
+    final direction = tangent == null || tangent.vector.distance == 0
+        ? math.pi / 2
+        : math.atan2(tangent.vector.dy, tangent.vector.dx);
+    for (final sign in const [-1.0, 1.0]) {
+      final angle = direction + math.pi + sign * 0.55;
+      final wing = end + Offset(math.cos(angle), math.sin(angle)) * 14;
+      canvas.drawLine(end, wing, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _GuideArrowPainter oldDelegate) =>
+      oldDelegate.start != start ||
+      oldDelegate.end != end ||
+      oldDelegate.color != color;
 }

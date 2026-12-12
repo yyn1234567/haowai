@@ -2,9 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'popup_settings.dart';
 import 'theme.dart';
 
-// 弹窗已读：本机先记，联网后再补报。
+// 弹窗已读状态
 class PopupReads {
   static const _readKey = 'popup_read_v1';
   static const _ackedKey = 'popup_acked_v1';
@@ -49,7 +50,7 @@ class PopupReads {
     } catch (_) {}
   }
 
-  // 把本机记下、还没上报的已读补发给服务器。
+  // 状态补发
   Future<void> flush(Api api, String device) async {
     await load();
     final pending = _read.difference(_acked).toList();
@@ -67,7 +68,7 @@ class PopupReads {
 
 final popupReads = PopupReads();
 
-// 启动时依次弹出服务器上还没确认的弹窗，只有正文和“确定”。
+// 启动时依次弹出服务器上还没确认的弹窗
 class PopupFlow {
   const PopupFlow({required this.api, required this.device});
 
@@ -83,15 +84,16 @@ class PopupFlow {
       return;
     }
     for (final item in items) {
+      if (!item.important && !popupSettings.showNormal) continue;
       if (!context.mounted) return;
       if (popupReads.isRead(item.id)) continue;
       await showDialog<void>(
         context: context,
-        barrierDismissible: false,
+        barrierDismissible: !item.important,
         builder: (ctx) {
           final colors = AppColors.of(ctx);
           return PopScope(
-            canPop: false,
+            canPop: !item.important,
             child: AlertDialog(
               titlePadding: EdgeInsets.zero,
               contentPadding: const EdgeInsets.fromLTRB(24, 26, 24, 6),
@@ -119,7 +121,7 @@ class PopupFlow {
           );
         },
       );
-      // 点过“确定”就算已读，断网或杀进程也不会再弹；联网后补报。
+      // 点“确定”就算已读，断网或杀进程后联网补报
       await popupReads.markRead(item.id);
       try {
         await api.markPopupRead(item.id, device: device);

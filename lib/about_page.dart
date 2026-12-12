@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import 'api.dart';
 import 'changelog.dart';
-import 'server_page.dart';
 import 'theme.dart';
 
 // 设置 - 关于
@@ -41,11 +40,6 @@ class _AboutPageState extends State<AboutPage> {
         builder: (_) => _ChangelogPage(currentVersion: widget.currentVersion),
       ),
     );
-  }
-
-  Future<void> _openServer() async {
-    await Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => const ServerPage()));
   }
 
   @override
@@ -87,12 +81,6 @@ class _AboutPageState extends State<AboutPage> {
             ),
           ),
           const SizedBox(height: 28),
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-            title: const Text('修改端口'),
-            trailing: const Icon(Icons.chevron_right, size: 18),
-            onTap: _openServer,
-          ),
           ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 20),
             title: const Text('检查更新'),

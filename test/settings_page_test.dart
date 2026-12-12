@@ -60,7 +60,7 @@ void main() {
     await _pump(tester);
     await tester.tap(find.text('删除操作'));
     await tester.pumpAndSettle();
-    expect(find.text('一起删除'), findsOneWidget);
+    expect(find.text('同步删除'), findsOneWidget);
     expect(find.text('仅删除云端'), findsOneWidget);
     expect(find.text('仅删除本地'), findsOneWidget);
     await tester.tap(find.text('仅删除云端'));
@@ -75,7 +75,7 @@ void main() {
     await _pump(tester);
     await tester.tap(find.text('覆盖操作'));
     await tester.pumpAndSettle();
-    expect(find.text('一起修改'), findsOneWidget);
+    expect(find.text('同步修改'), findsOneWidget);
     expect(find.text('仅修改云端'), findsOneWidget);
     expect(find.text('仅修改本地'), findsOneWidget);
     await tester.tap(find.text('仅修改本地'));

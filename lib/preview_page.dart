@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'api.dart';
+import 'account.dart';
 import 'app_dialog.dart';
 import 'block_images.dart';
 import 'board_store.dart';
 import 'edit_page.dart';
+import 'groups.dart';
 import 'links.dart';
 import 'model.dart';
 import 'native.dart';
@@ -17,7 +19,7 @@ import 'sync_engine.dart';
 import 'theme.dart';
 import 'time_display.dart';
 
-// 云端页预览底部的操作按钮；最后一个当主按钮。
+// 云端页预览底部的操作按钮；最后一个当主按钮
 class PreviewAction {
   const PreviewAction({required this.label, required this.onPressed});
 
@@ -144,13 +146,49 @@ class _PreviewPageState extends State<PreviewPage> {
     if (next.isNotEmpty) await _ensureCalendar();
   }
 
-  // ---------- 上传 / 手动接收 ----------
+  // ---------- 上传 / 权限 ----------
 
   Future<void> _upload() async {
     if (_uploading) return;
+    if (!accountStore.online) {
+      _snack('离线模式不能上传');
+      return;
+    }
+    final entry = boardStore.entryOf(widget.block.id);
+    if (entry == null) return;
+
+    // 已经上传过且没有改动：只调“允许同群成员修改/删除”
+    if (entry.uploaded && !entry.dirty) {
+      final allow = await _pickPermission(entry.allowOthers);
+      if (allow == null || !mounted || allow == entry.allowOthers) return;
+      setState(() => _uploading = true);
+      try {
+        await boardStore.setAllowOthers(widget.block.id, allow);
+        final result = await syncEngine.pushEdit(widget.block.id);
+        if (!mounted) return;
+        setState(() => _uploading = false);
+        _afterPermission(result);
+      } on ApiException catch (e) {
+        if (!mounted) return;
+        setState(() => _uploading = false);
+        _snack('保存失败：${e.message}');
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => _uploading = false);
+        _snack('保存失败：$e');
+      }
+      return;
+    }
+
+    final picked = await _pickGroup(entry);
+    if (picked == null || !mounted) return;
     setState(() => _uploading = true);
     try {
-      final result = await syncEngine.upload(widget.block.id);
+      final result = await syncEngine.upload(
+        widget.block.id,
+        groupId: picked.$1,
+        allowOthers: picked.$2,
+      );
       if (!mounted) return;
       setState(() => _uploading = false);
       switch (result.status) {
@@ -177,7 +215,111 @@ class _PreviewPageState extends State<PreviewPage> {
     }
   }
 
-  // 服务器已有同 id 的不同内容：默认取消，用户明确选择后才动数据。
+  void _afterPermission(UploadResult result) {
+    switch (result.status) {
+      case UploadStatus.uploaded:
+        setState(() {});
+        _snack('已保存');
+      case UploadStatus.serverNewer:
+        _snack('云端又更新了，请重新处理');
+      case UploadStatus.failed:
+        _snack('保存失败：${result.message}');
+    }
+  }
+
+  Future<bool?> _pickPermission(bool allow) {
+    var value = allow;
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('公告权限'),
+          content: SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('允许同群成员修改/删除'),
+            value: value,
+            onChanged: (v) => setLocal(() => value = v),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, value),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // 选一个群上传；已上传的公告群锁定，不能再换群
+  Future<(String, bool)?> _pickGroup(StoredBlock entry) async {
+    final groups = groupStore.groups;
+    if (groups.isEmpty) {
+      _snack('还没有加入群组');
+      return null;
+    }
+    final bound = entry.uploaded ? entry.groupId : '';
+    var selected = groups.any((g) => g.id == bound)
+        ? bound
+        : groups.any((g) => g.id == entry.groupId)
+        ? entry.groupId
+        : groups.any((g) => g.isPublic)
+        ? groups.firstWhere((g) => g.isPublic).id
+        : groups.first.id;
+    var allow = entry.allowOthers;
+    return showDialog<(String, bool)>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('上传到群组'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final g in groups)
+                  RadioListTile<String>(
+                    dense: true,
+                    value: g.id,
+                    groupValue: selected,
+                    onChanged: bound.isNotEmpty && g.id != bound
+                        ? null
+                        : (v) {
+                            if (v != null) setDlg(() => selected = v);
+                          },
+                    title: Text(g.name),
+                  ),
+                const SizedBox(height: 4),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('允许同群成员修改/删除'),
+                  value: allow,
+                  onChanged: (v) => setDlg(() => allow = v),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, (selected, allow)),
+              child: const Text('上传'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // 服务器已有同 id 的不同内容：默认取消，用户明确选择后才动数据
   Future<void> _resolveUploadConflict(UploadResult result) async {
     var current = result;
     while (current.status == UploadStatus.serverNewer && mounted) {
@@ -243,7 +385,7 @@ class _PreviewPageState extends State<PreviewPage> {
     final ok = await showAppConfirm(
       context,
       title: '从云端删除？',
-      message: '删除后其他设备也将看不到这条公告。',
+      message: '其他设备也将看不到此公告',
       confirmLabel: '删除',
       destructive: true,
     );
@@ -283,7 +425,7 @@ class _PreviewPageState extends State<PreviewPage> {
 
   Future<void> _ensureCalendar() async {
     if (await Native.calendarPermission()) {
-      // 权限已开时也主动同步一次，避免刚才 track 的同步早于权限检查。
+      // 权限已开时也主动同步一次，避免刚才 track 的同步早于权限检查
       await reminderStore.markCalendarGranted();
       reminderStore.refresh();
       return;
@@ -299,7 +441,7 @@ class _PreviewPageState extends State<PreviewPage> {
         return;
       }
     }
-    // 只有开过又被关掉才提示；从没开过的不打扰。
+    // 只有开过又被关掉才提示；从没开过的不打扰
     if (!mounted || !reminderStore.calendarEverGranted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -416,9 +558,9 @@ class _PreviewPageState extends State<PreviewPage> {
               onPressed: _actionBusy ? null : _deleteFromCloud,
               icon: Icon(Icons.delete_outline, size: 21, color: colors.danger),
             ),
-          if (!widget.readOnly && !boardStore.isUploaded(block.id))
+          if (!widget.readOnly)
             IconButton(
-              tooltip: '上传',
+              tooltip: '同步 / 提交',
               onPressed: _uploading ? null : _upload,
               icon: _uploading
                   ? const SizedBox(
@@ -680,7 +822,7 @@ class _LinkRow extends StatelessWidget {
   }
 }
 
-// 时间说明 + 时间：全部时间按顺序展开；已结束/已截止的置灰。
+// 时间说明 + 时间：全部时间按顺序展开；已结束/已截止的置灰
 class _TimeBlock extends StatelessWidget {
   const _TimeBlock({
     required this.times,
@@ -821,7 +963,7 @@ class _TimeBlock extends StatelessWidget {
   }
 }
 
-// 倒计时自己每秒刷新，只重建这一小段文字，不重建整页。
+// 倒计时自己每秒刷新，只重建这一小段文字，不重建整页
 class _CountdownText extends StatefulWidget {
   const _CountdownText({
     required this.start,

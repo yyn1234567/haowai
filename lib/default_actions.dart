@@ -6,14 +6,14 @@ enum EditTarget { ask, both, cloud, local }
 
 String deleteTargetLabel(EditTarget target) => switch (target) {
   EditTarget.ask => '每次询问',
-  EditTarget.both => '一起删除',
+  EditTarget.both => '同步删除',
   EditTarget.cloud => '仅删除云端',
   EditTarget.local => '仅删除本地',
 };
 
 String overwriteTargetLabel(EditTarget target) => switch (target) {
   EditTarget.ask => '每次询问',
-  EditTarget.both => '一起修改',
+  EditTarget.both => '同步修改',
   EditTarget.cloud => '仅修改云端',
   EditTarget.local => '仅修改本地',
 };

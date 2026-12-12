@@ -127,4 +127,14 @@ class Native {
       await _ch.invokeMethod<void>('calendarOpenSettings');
     } catch (_) {}
   }
+
+  // 账号绑定用的设备号；取不到时返回空串，由调用方退回本机生成的 id
+  static Future<String> deviceId() async {
+    try {
+      final r = await _ch.invokeMethod<String>('deviceId');
+      return r?.trim() ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
 }

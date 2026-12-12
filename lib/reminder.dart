@@ -7,10 +7,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'model.dart';
 import 'native.dart';
 
-// 提醒提前量的固定档位（秒）。0 表示在开始/截止时刻提醒。
+// 提醒提前量的固定档位（秒）。0 表示在开始/截止时刻提醒
 const reminderPresets = <int>[0, 1800, 3600, 7200, 86400, 604800];
 
-// 自定义提醒的默认起点（上次用过的值不存在时）。
+// 自定义提醒的默认起点（上次用过的值不存在时）
 const reminderPreviewDefault = 3600;
 
 String leadBeforeLabel(int seconds) {
@@ -41,7 +41,7 @@ String reminderNoticeText(BlockTime time, List<int> leads) {
   return '将在$verb前 $list提醒你';
 }
 
-// 日历同步结果：code 为负数表示原生侧失败。
+// 日历同步结果：code 为负数表示原生侧失败
 class CalendarSyncResult {
   const CalendarSyncResult(this.code);
 
@@ -57,7 +57,7 @@ class CalendarSyncResult {
   };
 }
 
-// 置顶状态 + 每个时间的提醒，全部只存本机。
+// 置顶状态 + 每个时间的提醒，全部只存本机
 class ReminderStore extends ChangeNotifier {
   static const _pinnedKey = 'pinned_blocks_v1';
   static const _remindersKey = 'reminders_v2';
@@ -74,7 +74,7 @@ class ReminderStore extends ChangeNotifier {
   // 公告 id -> 时间开始秒 -> 提前量（秒，降序，至少一个）
   final Map<String, Map<int, List<int>>> _reminders = {};
 
-  // 1.6.0 的“追踪”在拿到公告列表后一次性迁移成置顶 + 每个时间的提醒。
+  // 1.6.0 的“追踪”在拿到公告列表后一次性迁移成置顶 + 每个时间的提醒
   final Map<String, int> _legacy = {};
 
   int _customLead = reminderPreviewDefault;
@@ -83,8 +83,8 @@ class ReminderStore extends ChangeNotifier {
   bool _loaded = false;
   int _calendarRev = 0;
 
-  // 上一次成功同步的日程签名；内容没变时不重复操作 ContentResolver。
-  // 签名跨重启保留：每次打开 App 不再整体重写一次日程。
+  // 上一次成功同步的日程签名；内容没变时不重复操作 ContentResolver
+  // 签名跨重启保留：每次打开 App 不整体重写一次日程
   String? _lastCalendarSignature;
   int _lastCalendarCount = 0;
 
@@ -93,7 +93,7 @@ class ReminderStore extends ChangeNotifier {
   int get customLead => _customLead;
   bool get calendarAsked => _calendarAsked;
 
-  // 日历权限是否成功开启过：用来区分“从没开过”（不打扰）和“开过又被关掉”。
+  // 日历权限是否成功开启过：用来区分“从没开过”（不打扰）和“开过又被关掉”
   bool get calendarEverGranted => _calendarGranted;
 
   int get calendarRevision => _calendarRev;
@@ -166,7 +166,7 @@ class ReminderStore extends ChangeNotifier {
         _lastCalendarCount = prefs.getInt(_calendarCountKey) ?? 0;
       }
 
-      // 1.6.1 起不再有“提醒默认值”，旧键顺手清掉。
+      // 1.6.1 起不再有“提醒默认值”，清理旧键
       await prefs.remove(_legacyDefaultKey);
     } catch (_) {
       // 读不出来就当没有置顶/提醒
@@ -175,7 +175,7 @@ class ReminderStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  // 旧版“追踪”迁移：保留置顶和高亮，并把提醒落到每个时间上。
+  // 旧版“追踪”迁移：保留置顶和高亮，并把提醒落到每个时间上
   Future<void> attachBlocks(List<Block> blocks) async {
     if (_legacy.isEmpty) return;
     final byId = {for (final b in blocks) b.id: b};
@@ -293,7 +293,7 @@ class ReminderStore extends ChangeNotifier {
     } catch (_) {}
   }
 
-  // 去掉服务器上已经不存在的置顶/提醒，避免本地一直留着。
+  // 去掉服务器上已经不存在的置顶/提醒，避免本地一直留着
   Future<void> prune(Set<String> ids) async {
     final beforePinned = _pinned.length;
     final beforeReminders = _reminders.length;
@@ -314,14 +314,14 @@ class ReminderStore extends ChangeNotifier {
     await Future.wait([_savePinned(), _saveReminders()]);
   }
 
-  // 权限刚授予时让首页立刻重新同步一次日历。
+  // 权限刚授予时让首页立刻重新同步一次日历
   void refresh() {
     _lastCalendarSignature = null;
     _calendarRev++;
     notifyListeners();
   }
 
-  // 测试用：清空本机的置顶和提醒。
+  // 测试用：清空本机的置顶和提醒
   @visibleForTesting
   Future<void> clearAll() async {
     _pinned.clear();
@@ -339,7 +339,7 @@ class ReminderStore extends ChangeNotifier {
     } catch (_) {}
   }
 
-  // 把每个时间的提醒算成系统日历日程。一个时间只建一条日程，
+  // 把每个时间的提醒算成系统日历日程。一个时间建一条日程
   List<Map<String, dynamic>> buildSchedule(List<Block> blocks, int nowSec) {
     final out = <Map<String, dynamic>>[];
     for (final b in blocks) {
@@ -348,16 +348,16 @@ class ReminderStore extends ChangeNotifier {
       for (final t in b.times) {
         final leads = byStart[t.start];
         if (leads == null || leads.isEmpty) continue;
-        // 只处理还没开始的时间；已经开始的时间段不补提醒。
+        // 只处理还没开始的时间；已经开始的时间段不补提醒
         if (t.start <= nowSec) continue;
 
-        // 提前量按分钟向上取整后再判断是否已经过去，和 Kotlin 侧完全一致。
+        // 提前量按分钟向上取整后再判断是否已经过去，和 Kotlin 侧完全一致
         final minutesSet = <int>{};
         for (final lead in leads) {
           final minutes = lead <= 0 ? 0 : (lead + 59) ~/ 60;
           if (t.start - minutes * 60 > nowSec) minutesSet.add(minutes);
         }
-        // 全部都过去时退回开始时提醒。
+        // 全部都过去时退回开始时提醒
         final valid = minutesSet.isEmpty ? <int>{0} : minutesSet;
         final minutes = valid.toList()..sort();
         final maxMinutes = minutes.last;
@@ -376,7 +376,7 @@ class ReminderStore extends ChangeNotifier {
     out.sort(
       (a, b) => (a['triggerAt'] as int).compareTo(b['triggerAt'] as int),
     );
-    // 日历里同一个公告最多也就几个时间点，留个上限防止异常数据。
+    // 日历里同一个公告最多也就几个时间点，留个上限防止异常数据
     if (out.length > 480) return out.sublist(0, 480);
     return out;
   }
@@ -390,7 +390,7 @@ class ReminderStore extends ChangeNotifier {
       }
       final count = await Native.syncCalendarReminders(json);
       final result = CalendarSyncResult(count);
-      // 失败不缓存，下次重试；成功才记下签名。
+      // 失败不缓存，下次重试；成功才记下签名
       if (result.ok) {
         _lastCalendarSignature = json;
         _lastCalendarCount = count;

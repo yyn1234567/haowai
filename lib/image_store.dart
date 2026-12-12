@@ -18,7 +18,7 @@ class ImageStore {
   static const _maxEntries = 32;
   static const _maxBytes = 48 * 1024 * 1024;
 
-  // 服务端和客户端都用十六进制文件名；老的 10 位名字继续有效。
+  // 服务端和客户端都用十六进制文件名；老的 10 位名字继续有效
   static final _nameRe = RegExp(r'^[0-9a-f]{10,32}\.(jpg|png|webp)$');
 
   final _mem = <String, Uint8List>{};
@@ -47,7 +47,7 @@ class ImageStore {
     }
   }
 
-  // 把刚选中的图片写进本地库，返回内容哈希文件名。
+  // 把刚选中的图片写进本地库，返回内容哈希文件名
   Future<String> saveLocal(Uint8List bytes) async {
     final name =
         '${sha256.convert(bytes).toString().substring(0, 16)}'
@@ -64,7 +64,7 @@ class ImageStore {
     return name;
   }
 
-  // 只读本地文件；没有就返回 null（用于上传前判断哪些图还没传）。
+  // 只读本地文件；没有就返回 null（用于上传前判断哪些图还没传）
   Future<Uint8List?> readLocal(String name) async {
     if (!_nameRe.hasMatch(name)) return null;
     try {
@@ -79,7 +79,7 @@ class ImageStore {
     }
   }
 
-  // 取图片字节：内存 → 本地文件 → 网络。网络失败返回 null。
+  // 取图片字节：内存 → 本地文件 → 网络。网络失败返回 null
   Future<Uint8List?> get(Api api, String name) {
     final key = _key(api, name);
     final hit = _mem[key];
@@ -132,7 +132,7 @@ class ImageStore {
     return bytes;
   }
 
-  // 清理没有被任何未删除公告引用、且超过保护期的本地图片。
+  // 清理没有被任何未删除公告引用、且超过保护期的本地图片
   Future<int> sweep(
     Set<String> referenced, {
     Duration minAge = const Duration(hours: 24),
@@ -159,7 +159,7 @@ class ImageStore {
     return removed;
   }
 
-  // 1.5.x 的图片缓存在临时目录；升级后复制到正式目录，避免被系统清掉。
+  // 1.5.x 的图片缓存在临时目录；升级后复制到正式目录，避免被系统清掉
   Future<void> migrateFromTemp() async {
     try {
       final tmp = await getTemporaryDirectory();
@@ -206,7 +206,7 @@ class ImageStore {
     _bytes -= removed.length;
   }
 
-  // 按文件头判断扩展名；原生选图压缩成 JPEG，正常都走 .jpg。
+  // 按文件头判断扩展名；原生选图压缩成 JPEG，正常都走 .jpg
   static String _extFor(Uint8List data) {
     if (data.length >= 3 &&
         data[0] == 0xFF &&

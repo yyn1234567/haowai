@@ -1,6 +1,6 @@
 import 'model.dart';
 
-// 字段和数量的统一上限，按 Unicode 码点（runes）计算，和服务端保持一致。
+// 字段和数量的统一上限，按 Unicode 码点（runes）计算，和服务端保持一致
 const maxTitleRunes = 40;
 const maxBodyRunes = 5000;
 const maxSourceRunes = 40;
@@ -11,7 +11,7 @@ const maxTimes = 20;
 const maxLinks = 10;
 const maxImages = 9;
 
-// 校验一条公告的业务字段；没问题返回 null。
+// 校验一条公告的业务字段；没问题返回 null
 String? validateBlockDraft({
   required String title,
   required String body,
@@ -51,7 +51,7 @@ String? validateBlockDraft({
   return null;
 }
 
-// 已经是一条 Block 时直接校验。
+// 已经是一条 Block 时直接校验
 String? validateBlock(Block block) => validateBlockDraft(
   title: block.title,
   body: block.body,

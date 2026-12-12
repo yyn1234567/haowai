@@ -51,6 +51,10 @@ Future<void> _pump(
           onOpen: (_) {},
           onRemoveLocal: (_) async {},
           onKeepLocal: (_) async {},
+          hiddenIds: const {},
+          onHide: (_) async {},
+          onUnhide: (_) async {},
+          groupNameOf: (_) => '',
           conflicts: conflicts,
           onClearConflicts: () async {},
         ),
@@ -99,8 +103,8 @@ void main() {
     expect(find.text('改过的公告'), findsOneWidget);
     expect(find.text('冲突公告'), findsOneWidget);
     expect(find.text('被删的公告'), findsOneWidget);
-    expect(find.text('新'), findsOneWidget);
-    expect(find.text('改'), findsOneWidget);
+    expect(find.text('待接收'), findsOneWidget);
+    expect(find.text('有更新'), findsOneWidget);
     expect(find.text('冲突'), findsOneWidget);
     expect(find.text('已删除'), findsOneWidget);
     expect(find.text('冲突记录'), findsOneWidget);

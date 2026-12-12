@@ -9,7 +9,7 @@ String reminderPresetLabel(int seconds, {required bool isRange}) {
   return leadBeforeLabel(seconds);
 }
 
-// 一个时间的提醒选择：可以同时选多个提前量，也可以清除。
+// 一个时间的提醒选择：可以同时选多个提前量，也可以清除
 Future<List<int>?> showReminderTimesDialog(
   BuildContext context, {
   required bool isRange,
@@ -70,7 +70,7 @@ Future<List<int>?> showReminderTimesDialog(
                     const SizedBox(height: 6),
                   ],
                   _ReminderTile(
-                    label: '自定义…',
+                    label: '自定义',
                     icon: Icons.tune_rounded,
                     selected: false,
                     showCheck: false,
@@ -200,7 +200,7 @@ class _ReminderTile extends StatelessWidget {
   }
 }
 
-// 自定义提前量：天 + 小时 + 分钟，最少 1 分钟，最多 30 天。
+// 自定义提前量：天 + 小时 + 分钟，最少 1 分钟，最多 30 天
 Future<int?> showCustomLeadDialog(
   BuildContext context, {
   required int initialSeconds,

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'theme.dart';
 
-// 全 App 共用的间距、圆角和字号。新页面只用这里的值，
+// 全 App 共用的间距、圆角和字号。新页面只用这里的值
 abstract final class AppSpace {
   static const double xs = 4;
   static const double s = 8;

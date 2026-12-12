@@ -13,6 +13,7 @@ import 'display_settings.dart';
 import 'export_txt.dart';
 import 'model.dart';
 import 'native.dart';
+import 'popup_settings.dart';
 import 'reminder.dart';
 import 'theme.dart';
 import 'ui.dart';
@@ -82,7 +83,7 @@ class _SettingsPageState extends State<SettingsPage> {
       await Native.openCalendarSettings();
       return;
     }
-    // 开过又被关掉：点“重新开启”直接再弹一次系统权限申请，不进设置。
+    // 开过又被关掉：点“重新开启”再弹一次系统权限申请
     if (reminderStore.calendarEverGranted) {
       final r = await Native.requestCalendarPermission();
       if (!mounted) return;
@@ -309,7 +310,7 @@ class _SettingsPageState extends State<SettingsPage> {
       }
       final now = DateTime.now();
       final text = buildExportText(blocks);
-      final name = '号外公告-${DateFormat('yyyyMMdd-HHmm').format(now)}.txt';
+      final name = '号外-${DateFormat('yyyyMMdd-HHmm').format(now)}.txt';
       final r = await Native.exportText(name, text);
       if (!mounted) return;
       if (r == 'ok') {
@@ -448,6 +449,16 @@ class _SettingsPageState extends State<SettingsPage> {
                   '导出公告',
                   Icons.chevron_right,
                   _busy ? null : _export,
+                ),
+                const _SectionDivider(),
+                const SectionHeader('弹窗'),
+                SwitchListTile(
+                  title: const Text('普通弹窗'),
+                  value: popupSettings.showNormal,
+                  onChanged: (v) async {
+                    await popupSettings.setShowNormal(v);
+                    if (mounted) setState(() {});
+                  },
                 ),
                 const _SectionDivider(),
                 _actionTile('关于', Icons.chevron_right, _openAbout),

@@ -3,12 +3,17 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'account.dart';
 import 'board_store.dart';
 import 'cloud_store.dart';
 import 'default_actions.dart';
 import 'display_settings.dart';
+import 'groups.dart';
+import 'hidden_store.dart';
 import 'image_store.dart';
 import 'list_page.dart';
+import 'onboarding_page.dart';
+import 'popup_settings.dart';
 import 'reminder.dart';
 import 'server_config.dart';
 import 'theme.dart';
@@ -19,12 +24,18 @@ Future<void> main() async {
   await reminderStore.load();
   await bodyDisplayController.load();
   await defaultActions.load();
-  // 服务器地址要在公告库之前加载：图片缓存键和同步都依赖 appApi.baseUrl。
+  await popupSettings.load();
+  await hiddenStore.load();
+  // 服务器地址要在公告库之前加载：图片缓存键和同步都依赖 appApi.baseUrl
   await serverConfig.load();
   await boardStore.load();
   await cloudStore.load();
+  await accountStore.load();
+  if (accountStore.online) {
+    await groupStore.load();
+  }
   await ImageStore.instance.migrateFromTemp();
-  // 启动后回收没有被任何公告引用、且超过保护期的本地图片。
+  // 启动后回收没有被任何公告引用、且超过保护期的本地图片
   unawaited(
     ImageStore.instance.sweep({for (final b in boardStore.blocks) ...b.images}),
   );
@@ -51,7 +62,9 @@ class HaowaiApp extends StatelessWidget {
           GlobalWidgetsLocalizations.delegate,
           GlobalCupertinoLocalizations.delegate,
         ],
-        home: const ListPage(),
+        home: accountStore.onboarded
+            ? const ListPage()
+            : const OnboardingPage(),
       ),
     );
   }

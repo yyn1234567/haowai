@@ -7,7 +7,8 @@ class ChangelogEntry {
 }
 
 const appChangelog = <ChangelogEntry>[
-  ChangelogEntry('1.9.2', '修复了一堆bug\n优化了一堆代码'),
+  ChangelogEntry('1.9.3', '优化数据去重逻辑\n清理死代码\n移端口防apk泄露'),
+  ChangelogEntry('1.9.2', '修复了已知的bug\n优化数据同步逻辑'),
   ChangelogEntry('1.9.1', '补充同步状态\n移除多余的说明文案\n允许为删除、编辑操作设定默认值'),
   ChangelogEntry('1.9.0', '首页分“我的”和“云端”，重写冲突，删除和覆盖逻辑，更加符合逻辑了\n优化提醒的全局重写为增量同步'),
   ChangelogEntry('1.8.2', '现在删除公告可以选择保留云端\n优化了使用体验'),

@@ -7,7 +7,7 @@ import 'sync_engine.dart';
 import 'theme.dart';
 import 'ui.dart';
 
-// 修改端口：只让改端口（也认完整地址），当前地址不外显。
+// 修改端口（也认完整地址）
 class ServerPage extends StatefulWidget {
   const ServerPage({super.key});
 
@@ -38,7 +38,7 @@ class _ServerPageState extends State<ServerPage> {
 
   static final _portOnly = RegExp(r'^\d{1,5}$');
 
-  // 输入纯数字按端口处理（443 走 https，其余 http），否则按完整地址校验。
+  // 输入纯数字按端口处理（443 走 https，其余 http），否则按完整地址校验
   String? _resolveUrl() {
     final input = _controller.text.trim();
     if (input.isEmpty) {
@@ -64,7 +64,7 @@ class _ServerPageState extends State<ServerPage> {
     final url = ServerConfig.normalize(input);
     if (url == null) {
       setState(() {
-        _error = '地址格式不对';
+        _error = '地址格式错误';
         _probe = '';
       });
       return null;
@@ -106,7 +106,7 @@ class _ServerPageState extends State<ServerPage> {
     final ok = await showAppConfirm(
       context,
       title: '切换服务器',
-      message: '将从新服务器同步一次',
+      message: '将同步至新服务器',
       confirmLabel: '切换',
     );
     if (!ok || !mounted) return;

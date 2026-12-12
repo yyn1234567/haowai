@@ -10,13 +10,13 @@ const imageMarker = '[图片]';
 const _sourcePrefix = '出处 ';
 const _timeFmt = 'yyyy-MM-dd HH:mm';
 
-// 最后一行是“时间说明 + 时间”；说明可以为空，范围用 - 连接。
+// 最后一行是“时间说明 + 时间”；说明可以为空
 final _timeLineRe = RegExp(
   r'^(.*?)\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2})(?:\s*(?:-|~)\s*(.+))?$',
 );
-// 旧版导出文件里链接行带“链接 ”前缀；新版只有“说明 地址”。
+// 旧版导出文件里链接行带“链接 ”前缀；新版只有“说明 地址”
 final _linkRe = RegExp(r'^链接\s*[：:]?\s*(.*)$');
-// 说明不能为空，避免把正文里单独一行 URL 误认成链接。
+// 说明不能为空，避免把正文里单独一行 URL 误认成链接
 final _urlLineRe = RegExp(r'^(\S.*?)\s+(https?://\S+)$');
 
 String buildExportText(List<Block> blocks) {
@@ -28,7 +28,7 @@ String _buildBlock(Block b) {
   if (b.body.isNotEmpty) lines.addAll(b.body.split('\n'));
   if (b.source.isNotEmpty) lines.add('$_sourcePrefix${b.source}');
   for (final link in b.links) {
-    // 说明为空时保留默认值「相关链接」，不再写“链接”两个字。
+    // 说明为空时保留默认值「相关链接」
     final text = link.text.isEmpty ? '相关链接' : link.text;
     lines.add('$text ${link.url}');
   }
@@ -68,7 +68,7 @@ List<ImportedBlock> parseExportText(String raw) {
         out.add(_parseBlock(buf));
         buf = [];
       } else if (buf.isNotEmpty) {
-        // 正文内部允许空行；只有“时间行后面”的空行才是公告分隔符。
+        // 正文内部允许空行；只有“时间行后面”的空行才是公告分隔符
         buf.add('');
       }
       continue;
@@ -90,7 +90,7 @@ ImportedBlock _parseBlock(List<String> lines) {
     throw const FormatException('每条公告需要标题和时间');
   }
 
-  // 从下往上收集连续的时间行；有多个时间时它们都排在最后。
+  // 从下往上收集连续的时间行；有多个时间时它们都排在最后
   final timeLines = <String>[];
   var cursor = lines.length;
   while (cursor > 1 && _timeLineRe.hasMatch(lines[cursor - 1].trim())) {
@@ -127,7 +127,7 @@ ImportedBlock _parseBlock(List<String> lines) {
     if (!starts.add(start)) {
       throw FormatException('“$title”有两个时间开始时间相同');
     }
-    // 默认文案（时间段「时间」/时间点「截止时间」）不单独存。
+    // 默认文案（时间段「时间」/时间点「截止时间」）不单独存
     final defaultNote = end > 0 ? '时间' : '截止时间';
     final timeNote = note == defaultNote ? '' : note;
     if (timeNote.runes.length > maxTimeNoteRunes) {
@@ -136,14 +136,14 @@ ImportedBlock _parseBlock(List<String> lines) {
     times.add(BlockTime(start: start, end: end, note: timeNote));
   }
 
-  // 时间行上面是可选的附加信息：出处、链接、[图片]。
+  // 时间行上面是可选的附加信息：出处、链接、[图片]
   var source = '';
   final links = <BlockLink>[];
 
   while (cursor > 1) {
     final line = lines[cursor - 1].trim();
     if (line == imageMarker) {
-      // [图片] 只是标记，TXT 里没有图片数据。
+      // [图片] 只是标记，TXT 里没有图片数据
       cursor--;
       continue;
     }
@@ -153,7 +153,7 @@ ImportedBlock _parseBlock(List<String> lines) {
       cursor--;
       continue;
     }
-    // 兼容旧格式“链接 说明 地址”。
+    // 兼容旧格式“链接 说明 地址”
     final lm = _linkRe.firstMatch(line);
     if (lm != null) {
       final parsed = _splitLink(lm.group(1)!.trim());
@@ -162,7 +162,7 @@ ImportedBlock _parseBlock(List<String> lines) {
       cursor--;
       continue;
     }
-    // 新格式“说明 地址”，最后一个词是 http(s) 地址。
+    // 新格式“说明 地址”，最后一个词是 http(s) 地址
     final um = _urlLineRe.firstMatch(line);
     if (um != null) {
       links.insert(
@@ -207,7 +207,7 @@ ImportedBlock _parseBlock(List<String> lines) {
 
 final _sourceRe = RegExp(r'^出处\s*[：:]?\s*(.*)$');
 
-// 旧格式“链接 说明 地址”里的说明和地址分开；只有一个词就当地址。
+// 旧格式“链接 说明 地址”里的说明和地址分开；只有一个词就当地址
 (String, String) _splitLink(String rest) {
   if (rest.isEmpty) return ('', '');
   final parts = rest.split(RegExp(r'\s+'));
@@ -218,7 +218,7 @@ final _sourceRe = RegExp(r'^出处\s*[：:]?\s*(.*)$');
   );
 }
 
-// 导出时说明为空会写成默认值「相关链接」，导入时还原成空。
+// 导出时说明为空会写成默认值「相关链接」，导入时还原成空
 String _cleanLinkText(String text) => text == '相关链接' ? '' : text;
 
 int _parseTime(String text, String title, String field) {

@@ -61,7 +61,10 @@ class _EditPageState extends State<EditPage> {
   void initState() {
     super.initState();
     final b = widget.block;
-    if (b != null) _originalUpdatedAt = boardStore.entryOf(b.id)?.updatedAt;
+    if (b != null) {
+      final entry = boardStore.entryOf(b.id);
+      _originalUpdatedAt = entry?.updatedAt;
+    }
     _title = TextEditingController(text: b?.title ?? '');
     _body = TextEditingController(text: b?.body ?? '');
     _source = TextEditingController(text: b?.source ?? '');
@@ -374,7 +377,7 @@ class _EditPageState extends State<EditPage> {
         context: context,
         title: '如何修改？',
         choices: const [
-          AppChoice(value: 'sync', label: '一起修改', icon: Icons.sync_rounded),
+          AppChoice(value: 'sync', label: '同步修改', icon: Icons.sync_rounded),
           AppChoice(
             value: 'cloud',
             label: '仅将修改应用于云端',
@@ -518,7 +521,7 @@ class _EditPageState extends State<EditPage> {
         choices: const [
           AppChoice(
             value: 'both',
-            label: '一起删除',
+            label: '同步删除',
             icon: Icons.delete_outline,
             destructive: true,
           ),
@@ -662,7 +665,7 @@ class _EditPageState extends State<EditPage> {
                 minLines: 10,
                 maxLines: null,
                 maxLength: maxBodyRunes,
-                // maxLength 按字形簇计数；这里显示真正的码点数。
+                // maxLength 按字形簇计数；这里显示真正的码点数
                 buildCounter:
                     (
                       context, {
@@ -881,7 +884,7 @@ class _EditPageState extends State<EditPage> {
     );
   }
 
-  // 多值输入行下方的“+”单独占一行，和上面的“−”同一列。
+  // 多值输入行下方的“+”单独占一行，和上面的“−”同一列
   Widget _addRow({required String key, VoidCallback? onPressed}) {
     final colors = AppColors.of(context);
     return Padding(
@@ -1055,7 +1058,7 @@ class _ImageEditor extends StatelessWidget {
   }
 }
 
-// 编辑页里的图片：remote 是服务端文件名，local 是还没上传的内存图片。
+// 编辑页里的图片：remote 是服务端文件名，local 是还没上传的内存图片
 class _EditorImage {
   const _EditorImage.remote(this.name) : bytes = null;
   const _EditorImage.local(this.bytes) : name = null;
@@ -1083,7 +1086,7 @@ class _TimeEntry {
   void dispose() => note.dispose();
 }
 
-// 紧凑的“点/段”切换：点一下在时间点和时间段之间切换。
+// 紧凑的“点/段”切换：点一下在时间点和时间段之间切换
 class _TimeTypeToggle extends StatelessWidget {
   const _TimeTypeToggle({
     super.key,
@@ -1137,7 +1140,7 @@ class _TimeTypeToggle extends StatelessWidget {
   }
 }
 
-// 附加信息用浅色输入框；空字段的提示文字要很淡。
+// 附加信息用浅色输入框；空字段的提示文字要淡
 class _InputBox extends StatelessWidget {
   const _InputBox({
     required this.controller,

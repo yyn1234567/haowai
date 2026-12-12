@@ -1,20 +1,19 @@
-# 号外（客户端）
+# 号外
 
-寝室共用的公告板，Flutter 客户端。服务端代码不在本仓库。
+> 一个公告板
 
-## 构建
+本项目由人类辅助完成，喜欢的可以点一个star
+## 前端
 
-```powershell
-flutter pub get
-flutter test
-flutter build apk --release --target-platform android-arm64 `
-  --dart-define=APP_KEY=<服务端访问 key>
-```
+- 可以发送和接收公告
 
-- 签名配置放在 `android/key.properties`（不要提交）。
-- 默认服务端地址是 `https://api.yyn123.cn`，可用 `--dart-define=SERVER=...` 覆盖。
-- `test/live` 是真实网络测试，默认跳过；需要 `--dart-define=LANZOU_URL=... --dart-define=LANZOU_PASS=...`。
+## 后端
 
-## 许可
+- 服务器部署在cloudflare上
 
-MIT
+## 其它
+
+- 有更好的本app的名字和图标可以积极提供给我噢
+- 遇到bug是很正常的，或者有优化的点都可以提交issue
+- 由于主播只有小米手机，其它机型可能会出现适配问题，请及时反馈
+- 不要问我为什么不做通知：这太难了，先生

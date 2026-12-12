@@ -7,7 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'api.dart';
 import 'model.dart';
 
-// 云端某一条公告在当前镜像里的状态；墓碑（deleted）只留元数据。
+// 云端某一条公告在当前镜像里的状态；墓碑（deleted）只留元数据
 class CloudEntry {
   const CloudEntry({
     required this.id,
@@ -16,6 +16,12 @@ class CloudEntry {
     required this.updatedAt,
     required this.updatedBy,
     required this.deleted,
+    this.groupId = '',
+    this.authorId = '',
+    this.author = '',
+    this.allowOthers = true,
+    this.originId = '',
+    this.groupName = '',
   });
 
   final String id;
@@ -24,6 +30,12 @@ class CloudEntry {
   final int updatedAt;
   final String updatedBy;
   final bool deleted;
+  final String groupId;
+  final String authorId;
+  final String author;
+  final bool allowOthers;
+  final String originId;
+  final String groupName;
 
   factory CloudEntry.fromRemote(RemoteBlock rb) => CloudEntry(
     id: rb.id,
@@ -32,6 +44,12 @@ class CloudEntry {
     updatedAt: rb.updatedAt,
     updatedBy: rb.updatedBy,
     deleted: rb.deleted,
+    groupId: rb.groupId,
+    authorId: rb.authorId,
+    author: rb.author,
+    allowOthers: rb.allowOthers,
+    originId: rb.originId,
+    groupName: rb.groupName,
   );
 
   Map<String, dynamic> toJson() => {
@@ -40,6 +58,12 @@ class CloudEntry {
     'updated_at': updatedAt,
     'updated_by': updatedBy,
     'deleted': deleted,
+    'group_id': groupId,
+    'author_id': authorId,
+    'author': author,
+    'allow_others': allowOthers,
+    'origin_id': originId,
+    'group_name': groupName,
     if (block != null) 'block': block!.toJson(),
   };
 
@@ -55,17 +79,23 @@ class CloudEntry {
       updatedAt: (j['updated_at'] as num?)?.toInt() ?? 0,
       updatedBy: (j['updated_by'] as String?) ?? '',
       deleted: deleted,
+      groupId: (j['group_id'] as String?) ?? '',
+      authorId: (j['author_id'] as String?) ?? '',
+      author: (j['author'] as String?) ?? '',
+      allowOthers: (j['allow_others'] as bool?) ?? true,
+      originId: (j['origin_id'] as String?) ?? '',
+      groupName: (j['group_name'] as String?) ?? '',
     );
   }
 }
 
-// 云端镜像：把每次拉取到的服务端公告行攒在本地，云端页只读这份缓存。
+// 云端镜像：把每次拉取到的服务端公告行攒在本地，云端页只读这份缓存
 class CloudStore extends ChangeNotifier {
   CloudStore({File? file}) : _override = file;
 
   final File? _override;
 
-  static const _schema = 1;
+  static const _schema = 2;
 
   final Map<String, CloudEntry> _entries = {};
   File? _file;
@@ -105,7 +135,7 @@ class CloudStore extends ChangeNotifier {
     final obj = jsonDecode(raw);
     if (obj is! Map) return;
     final schema = (obj['schema'] as num?)?.toInt() ?? 1;
-    // 更高版本写的镜像：先只读，把原文件改名保留，再按当前格式重建。
+    // 更高版本写的镜像：先只读，把原文件改名保留，再按当前格式重建
     if (schema > _schema) {
       _readOnly = true;
       return;
@@ -119,9 +149,29 @@ class CloudStore extends ChangeNotifier {
         _entries[entry.id] = entry;
       } catch (_) {}
     }
+    // 1.x 的云端镜像没有群；旧数据归到 609 群
+    if (schema < 2) {
+      for (final e in _entries.values) {
+        if (e.groupId.isNotEmpty) continue;
+        _entries[e.id] = CloudEntry(
+          id: e.id,
+          block: e.block,
+          version: e.version,
+          updatedAt: e.updatedAt,
+          updatedBy: e.updatedBy,
+          deleted: e.deleted,
+          groupId: 'g609',
+          authorId: e.authorId,
+          author: e.author,
+          allowOthers: e.allowOthers,
+          originId: e.originId,
+          groupName: e.groupName,
+        );
+      }
+    }
   }
 
-  // 把一次拉取的结果合并进镜像；deleted 行也保留，用来提示“云端已删除”。
+  // 把一次拉取的结果合并进镜像；deleted 行也保留，用来提示“云端已删除”
   void applyPull(PullData data) {
     for (final rb in data.items) {
       if (rb.id.isEmpty) continue;
@@ -134,8 +184,17 @@ class CloudStore extends ChangeNotifier {
     _entries[rb.id] = CloudEntry.fromRemote(rb);
   }
 
-  // 本机成功推上去之后，镜像立刻对齐，不用等下一次拉取。
-  void notePush(Block block, int version, int updatedAt, String updatedBy) {
+  // 本机成功推上去之后，镜像立刻对齐，不用等下一次拉取
+  void notePush(
+    Block block,
+    int version,
+    int updatedAt,
+    String updatedBy, {
+    String groupId = '',
+    String authorId = '',
+    String author = '',
+    bool allowOthers = true,
+  }) {
     _entries[block.id] = CloudEntry(
       id: block.id,
       block: block,
@@ -143,6 +202,10 @@ class CloudStore extends ChangeNotifier {
       updatedAt: updatedAt,
       updatedBy: updatedBy,
       deleted: false,
+      groupId: groupId,
+      authorId: authorId,
+      author: author,
+      allowOthers: allowOthers,
     );
   }
 
@@ -150,7 +213,12 @@ class CloudStore extends ChangeNotifier {
     _entries.remove(id);
   }
 
-  // 没有本地对应公告的墓碑没有展示意义，顺手清掉。
+  // 某个群回档/换代时只清这个群的镜像
+  void removeGroup(String groupId) {
+    _entries.removeWhere((_, e) => e.groupId == groupId);
+  }
+
+  // 没有本地对应公告的墓碑没有展示意义，顺手清掉
   void pruneTombstones(Set<String> localIds) {
     _entries.removeWhere((id, e) => e.deleted && !localIds.contains(id));
   }
@@ -159,7 +227,7 @@ class CloudStore extends ChangeNotifier {
     _entries.clear();
   }
 
-  // 把未来版本的镜像挪到一边，避免后面的保存覆盖它；挪不动就保持只读。
+  // 把未来版本的镜像挪到一边，避免后面的保存覆盖它；挪不动就保持只读
   Future<void> _setAsideFuture() async {
     final file = _file;
     if (file == null) return;
@@ -193,7 +261,7 @@ class CloudStore extends ChangeNotifier {
         await tmp.writeAsString(raw, flush: true);
         await tmp.rename(file.path);
       } catch (_) {
-        // 云端镜像只影响展示，写失败不影响本机公告。
+        // 云端镜像只影响展示，写失败不影响本机公告
       }
     });
     return _queue;

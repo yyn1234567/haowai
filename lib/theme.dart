@@ -37,7 +37,7 @@ class AppColors extends ThemeExtension<AppColors> {
   final Color primaryButton;
   final Color primaryButtonFg;
 
-  // 首页置顶公告左侧的细条：比主色深一点，浅色背景上也看得清
+  // 首页置顶公告左侧的细条
   final Color pinnedBar;
 
   static AppColors of(BuildContext context) =>

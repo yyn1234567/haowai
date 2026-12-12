@@ -24,7 +24,7 @@ String _imageContentType(String name) {
   return 'image/jpeg';
 }
 
-// 接口异常。status 是 HTTP 状态码，401 时用来判断要不要重新输密码
+// 接口异常。status 是 HTTP 状态码，401 时用来判断要不要重新登录
 class ApiException implements Exception {
   ApiException(this.message, {this.status});
   final String message;
@@ -43,6 +43,12 @@ class RemoteBlock {
     required this.updatedAt,
     required this.updatedBy,
     required this.deleted,
+    this.groupId = '',
+    this.authorId = '',
+    this.author = '',
+    this.allowOthers = true,
+    this.originId = '',
+    this.groupName = '',
   });
 
   final String id;
@@ -51,6 +57,12 @@ class RemoteBlock {
   final int updatedAt;
   final String updatedBy;
   final bool deleted;
+  final String groupId;
+  final String authorId;
+  final String author;
+  final bool allowOthers;
+  final String originId;
+  final String groupName;
 
   factory RemoteBlock.fromJson(Map<String, dynamic> j) {
     final deleted = (j['deleted'] as bool?) ?? false;
@@ -61,6 +73,12 @@ class RemoteBlock {
       updatedAt: (j['updated_at'] as num?)?.toInt() ?? 0,
       updatedBy: (j['updated_by'] as String?) ?? '',
       deleted: deleted,
+      groupId: (j['group_id'] as String?) ?? '',
+      authorId: (j['author_id'] as String?) ?? '',
+      author: (j['author'] as String?) ?? '',
+      allowOthers: (j['allow_others'] as bool?) ?? true,
+      originId: (j['origin_id'] as String?) ?? '',
+      groupName: (j['group_name'] as String?) ?? '',
     );
   }
 }
@@ -103,16 +121,23 @@ class PopupItem {
   const PopupItem({
     required this.id,
     required this.body,
+    required this.kind,
     required this.createdAt,
   });
 
   final String id;
   final String body;
+
+  // normal / important
+  final String kind;
   final int createdAt;
+
+  bool get important => kind != 'normal';
 
   factory PopupItem.fromJson(Map<String, dynamic> j) => PopupItem(
     id: (j['id'] as String?) ?? '',
     body: (j['body'] as String?) ?? '',
+    kind: (j['kind'] as String?) ?? 'important',
     createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
   );
 }
@@ -121,16 +146,19 @@ class PopupItem {
 class Api {
   Api(this.baseUrl, {http.Client? client}) : _client = client ?? http.Client();
 
-  // 形如 http://yyn123.cn:8845；运行期可改，见 server_config.dart
+  // 一个地址，运行期可改，见 server_config.dart
   String baseUrl;
   final http.Client _client;
+
+  // 登录后由 AccountStore 写入；没登录（离线模式）保持 null
+  String? memberToken;
 
   // 切换服务器只改这个字段，不替换实例：已持有 appApi 的页面和缓存会自动跟上
   void setBaseUrl(String url) {
     baseUrl = url;
   }
 
-  // 临时创建的 Api（比如测速）用完要关掉底层连接池。
+  // 临时创建的 Api（比如测速）用完要关掉底层连接池
   void close() {
     _client.close();
   }
@@ -142,6 +170,8 @@ class Api {
 
   Map<String, String> _headers({bool json = false}) => {
     'X-App-Key': kAppKey,
+    if (memberToken != null && memberToken!.isNotEmpty)
+      'X-Member-Token': memberToken!,
     if (json) 'Content-Type': 'application/json; charset=utf-8',
   };
 
@@ -183,14 +213,170 @@ class Api {
     }
   }
 
+  Map<String, dynamic> _map(http.Response r) {
+    final data = _body(r);
+    if (!_ok(r)) _fail(r, data);
+    if (data is! Map) throw ApiException('服务器返回了看不懂的内容');
+    return Map<String, dynamic>.from(data);
+  }
+
+  // ---------- 登录 / 群组 ----------
+
+  // 首次登录：名单首字母 + 用户名；返回 token 和群组列表
+  Future<Map<String, dynamic>> session({
+    required String initials,
+    required String username,
+    required String device,
+  }) async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/session'),
+        headers: _headers(json: true),
+        body: jsonEncode({
+          'initials': initials,
+          'username': username,
+          'device': device,
+        }),
+      ),
+    );
+    return _map(r);
+  }
+
+  // 老账号升级后补绑当前手机；换设备会被服务端拒绝
+  Future<void> bindDevice(String device) async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/account/device'),
+        headers: _headers(json: true),
+        body: jsonEncode({'device': device}),
+      ),
+    );
+    final data = _body(r);
+    if (!_ok(r)) _fail(r, data);
+  }
+
+  Future<String> renameMember(String username) async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/account/username'),
+        headers: _headers(json: true),
+        body: jsonEncode({'username': username}),
+      ),
+    );
+    final data = _map(r);
+    return (data['username'] as String?) ?? username;
+  }
+
+  Future<Map<String, dynamic>> groups() async {
+    final r = await _send(
+      () => _client.get(_u('/api/groups'), headers: _headers()),
+    );
+    return _map(r);
+  }
+
+  Future<Map<String, dynamic>> createGroup(String name) async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/groups'),
+        headers: _headers(json: true),
+        body: jsonEncode({'name': name}),
+      ),
+    );
+    return _map(r);
+  }
+
+  Future<Map<String, dynamic>> lookupGroup(String code) async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/groups/lookup'),
+        headers: _headers(json: true),
+        body: jsonEncode({'code': code}),
+      ),
+    );
+    return _map(r);
+  }
+
+  Future<void> requestGroup(String id, {String code = ''}) async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/groups/$id/request'),
+        headers: _headers(json: true),
+        body: jsonEncode({'code': code}),
+      ),
+    );
+    final data = _body(r);
+    if (!_ok(r)) _fail(r, data);
+  }
+
+  Future<void> approveGroup(String id, String memberId) async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/groups/$id/requests/$memberId/approve'),
+        headers: _headers(json: true),
+        body: '{}',
+      ),
+    );
+    final data = _body(r);
+    if (!_ok(r)) _fail(r, data);
+  }
+
+  Future<void> rejectGroup(String id, String memberId) async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/groups/$id/requests/$memberId/reject'),
+        headers: _headers(json: true),
+        body: '{}',
+      ),
+    );
+    final data = _body(r);
+    if (!_ok(r)) _fail(r, data);
+  }
+
+  Future<void> setGroupVisible(String id, bool visible) async {
+    final r = await _send(
+      () => _client.put(
+        _u('/api/groups/$id/visible'),
+        headers: _headers(json: true),
+        body: jsonEncode({'visible': visible}),
+      ),
+    );
+    final data = _body(r);
+    if (!_ok(r)) _fail(r, data);
+  }
+
+  Future<void> leaveGroup(String id) async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/groups/$id/leave'),
+        headers: _headers(json: true),
+        body: '{}',
+      ),
+    );
+    final data = _body(r);
+    if (!_ok(r)) _fail(r, data);
+  }
+
+  Future<void> dissolveGroup(String id) async {
+    final r = await _send(
+      () => _client.delete(_u('/api/groups/$id'), headers: _headers()),
+    );
+    final data = _body(r);
+    if (!_ok(r)) _fail(r, data);
+  }
+
   // ---------- 公告 ----------
 
-  // 增量拉取；items 里包含墓碑
-  Future<PullData> pull({required int since, required String epoch}) async {
+  // 增量拉取某个群；items 里包含墓碑
+  Future<PullData> pull({
+    required String group,
+    required int since,
+    required String epoch,
+  }) async {
     final e = Uri.encodeQueryComponent(epoch);
+    final g = Uri.encodeQueryComponent(group);
     final r = await _send(
       () => _client.get(
-        _u('/api/blocks?since=$since&epoch=$e'),
+        _u('/api/blocks?group=$g&since=$since&epoch=$e'),
         headers: _headers(),
       ),
     );
@@ -215,15 +401,19 @@ class Api {
     );
   }
 
-  // 按 id 写入；baseVersion 是本地已知的服务端版本，0 表示还没上传过
+  // 按 id 写入某个群；baseVersion 是本地已知的服务端版本，0 表示还没上传过
   Future<PutOutcome> putBlock(
     Block block, {
+    required String groupId,
     required int baseVersion,
     required int updatedAt,
     required String updatedBy,
+    bool allowOthers = true,
   }) async {
     final body = <String, dynamic>{
       ...block.toJson(),
+      'group_id': groupId,
+      'allow_others': allowOthers,
       'base_version': baseVersion,
       'updated_at': updatedAt,
       'updated_by': updatedBy,
@@ -258,12 +448,14 @@ class Api {
 
   Future<DeleteOutcome> deleteBlock(
     String id, {
+    required String groupId,
     required int baseVersion,
     required int updatedAt,
     required String updatedBy,
   }) async {
     final u = _u(
-      '/api/blocks/$id?base_version=$baseVersion'
+      '/api/blocks/$id?group=${Uri.encodeQueryComponent(groupId)}'
+      '&base_version=$baseVersion'
       '&updated_at=$updatedAt&updated_by=${Uri.encodeQueryComponent(updatedBy)}',
     );
     final r = await _send(() => _client.delete(u, headers: _headers()));
@@ -353,6 +545,7 @@ class Api {
         _u('/api/images/$name'),
         headers: {
           'X-App-Key': kAppKey,
+          if (memberToken != null) 'X-Member-Token': memberToken!,
           'Content-Type': _imageContentType(name),
         },
         body: bytes,

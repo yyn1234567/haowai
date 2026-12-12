@@ -1,7 +1,7 @@
 // 公告当前处于哪个显示阶段
 enum BlockPhase { normal, soon, ongoing, expired }
 
-// 一条公告里的一个时间点或时间段。
+// 一条公告里的一个时间点或时间段
 class BlockTime {
   const BlockTime({required this.start, this.end = 0, this.note = ''});
 
@@ -67,7 +67,7 @@ class BlockLink {
   Map<String, dynamic> toJson() => {'text': text, 'url': url};
 }
 
-// 一条公告：标题 + 正文 + 一个或多个时间，外加可选的图片、出处、相关链接。
+// 一条公告：标题 + 正文 + 一个/多个时间，外加可选的图片、出处、相关链接
 class Block {
   Block({
     required this.id,
@@ -148,7 +148,7 @@ class Block {
           .toList(growable: false);
     }
     if (times.isEmpty) {
-      // 1.5.x 的本地缓存可能只有旧字段，只用于迁移。
+      // 1.5.x 的本地缓存可能只有旧字段，只用于迁移
       times = [
         BlockTime(
           start: (j['sort_time'] as num?)?.toInt() ?? 0,
@@ -197,7 +197,7 @@ class Block {
   };
 }
 
-// 时间按开始时间排序；不去重，重复开始时间留给校验报错，避免静默合并数据。
+// 时间按开始时间排序；不去重，重复开始时间留给校验报错，避免静默合并数据
 List<BlockTime> _normalizeTimes(List<BlockTime> times) {
   final out = List<BlockTime>.of(times);
   out.sort((a, b) {
@@ -218,7 +218,7 @@ List<BlockLink> _normalizeLinks(List<BlockLink> links) {
   return List.unmodifiable(out);
 }
 
-// 列表/导出统一的显示顺序：只按时间排，正常在前，已完成居中，已过期置底。
+// 列表/导出统一的显示顺序：只按时间排，正常在前，已完成居中，已过期置底
 List<Block> orderForDisplay(
   Iterable<Block> items,
   int now, {
@@ -243,7 +243,7 @@ List<Block> orderForDisplay(
     return c != 0 ? c : a.id.compareTo(b.id);
   }
 
-  // 已过期的按最近结束的在前，刚结束的留在列表最上面。
+  // 已过期的按最近结束的在前，刚结束的留在列表最上面
   int byLastStartDesc(Block a, Block b) {
     final c = b.times.last.start.compareTo(a.times.last.start);
     return c != 0 ? c : a.id.compareTo(b.id);

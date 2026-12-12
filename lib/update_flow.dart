@@ -72,7 +72,7 @@ class UpdateFlow {
       ),
     );
 
-    // true = 用户明确点了“稍后”（本次启动不再提示）；返回键/点空白 = false（下次启动再问）。
+    // true = 用户点“稍后”（本次启动不再提示）；返回键/点空白 = false（下次启动再问）
     if (go != true) return go == false;
     if (!context.mounted) return false;
     await _downloadAndInstall(context, info);

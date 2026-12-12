@@ -3,7 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 
-// 服务器地址：运行期可改，默认仍是老服（1.8.0 再把默认地址翻成新服）。
+// 服务器地址：运行期可改
 class ServerConfig extends ChangeNotifier {
   static const _key = 'server_url_v1';
   static const defaultUrl = kDefaultServer;
@@ -26,7 +26,7 @@ class ServerConfig extends ChangeNotifier {
     notifyListeners();
   }
 
-  // 合法返回规整后的地址，非法返回 null。
+  // 合法返回规整后的地址，非法返回 null
   static String? normalize(String raw) {
     var s = raw.trim();
     if (s.isEmpty) return null;
