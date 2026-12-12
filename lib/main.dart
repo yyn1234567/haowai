@@ -12,7 +12,6 @@ import 'groups.dart';
 import 'hidden_store.dart';
 import 'image_store.dart';
 import 'list_page.dart';
-import 'onboarding_page.dart';
 import 'popup_settings.dart';
 import 'reminder.dart';
 import 'server_config.dart';
@@ -31,6 +30,8 @@ Future<void> main() async {
   await boardStore.load();
   await cloudStore.load();
   await accountStore.load();
+  // 2.0.1 起第一次启动直接进主界面（离线），引导只在点“成为262的一员”时打开。
+  if (!accountStore.onboarded) await accountStore.enterOffline();
   if (accountStore.online) {
     await groupStore.load();
   }
@@ -62,9 +63,7 @@ class HaowaiApp extends StatelessWidget {
           GlobalWidgetsLocalizations.delegate,
           GlobalCupertinoLocalizations.delegate,
         ],
-        home: accountStore.onboarded
-            ? const ListPage()
-            : const OnboardingPage(),
+        home: const ListPage(),
       ),
     );
   }

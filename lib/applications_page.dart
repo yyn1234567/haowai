@@ -6,7 +6,7 @@ import 'groups.dart';
 import 'theme.dart';
 import 'ui.dart';
 
-// 加入申请：收到的申请 + 我发出的申请，统一从个人中心的信封进入
+// 加入申请：收到的申请 + 我发出的申请，不分块，一条条排下来。
 class ApplicationsPage extends StatefulWidget {
   const ApplicationsPage({super.key});
 
@@ -34,25 +34,11 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _approve(JoinRequestItem r) async {
+  Future<void> _act(Future<void> Function() run) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      await groupStore.approve(r);
-    } on ApiException catch (e) {
-      _snack(e.message);
-    } catch (e) {
-      _snack('$e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _reject(JoinRequestItem r) async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    try {
-      await groupStore.reject(r);
+      await run();
     } on ApiException catch (e) {
       _snack(e.message);
     } catch (e) {
@@ -74,58 +60,72 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
     final colors = AppColors.of(context);
     final incoming = groupStore.incoming;
     final pending = groupStore.pending;
+    final rows = <Widget>[
+      for (final r in incoming)
+        ListTile(
+          title: Text(r.groupName.isEmpty ? '群组' : r.groupName),
+          subtitle: Text(
+            '${r.username} 申请加入',
+            style: TextStyle(fontSize: 12, color: colors.meta),
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextButton(
+                onPressed: _busy ? null : () => _act(() => groupStore.reject(r)),
+                child: const Text('拒绝'),
+              ),
+              FilledButton(
+                onPressed: _busy ? null : () => _act(() => groupStore.approve(r)),
+                child: const Text('同意'),
+              ),
+            ],
+          ),
+        ),
+      for (final g in pending)
+        ListTile(
+          title: Text(g.name),
+          subtitle: Text(
+            '已申请，等待群主 ${g.creator} 同意',
+            style: TextStyle(fontSize: 12, color: colors.meta),
+          ),
+          trailing: Text(
+            '待同意',
+            style: TextStyle(fontSize: 12, color: colors.meta),
+          ),
+        ),
+    ];
     return Scaffold(
       appBar: AppBar(title: const Text('申请')),
       body: RefreshIndicator(
         onRefresh: () => groupStore.load(force: true),
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.only(bottom: 32),
-          children: [
-            const SectionHeader('收到的申请'),
-            if (incoming.isEmpty)
-              const ListTile(title: Text('没有待处理的申请'))
-            else
-              for (final r in incoming)
-                ListTile(
-                  title: Text(r.username),
-                  subtitle: Text(
-                    '申请加入 ${r.groupName}',
-                    style: TextStyle(fontSize: 12, color: colors.meta),
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      TextButton(
-                        onPressed: _busy ? null : () => _reject(r),
-                        child: const Text('拒绝'),
+        child: rows.isEmpty
+            ? ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 120),
+                    child: Center(
+                      child: Text(
+                        '没有申请',
+                        style: TextStyle(fontSize: 15, color: colors.meta),
                       ),
-                      FilledButton(
-                        onPressed: _busy ? null : () => _approve(r),
-                        child: const Text('同意'),
-                      ),
-                    ],
+                    ),
                   ),
+                ],
+              )
+            : ListView.separated(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.only(bottom: 32),
+                itemCount: rows.length,
+                separatorBuilder: (_, _) => Divider(
+                  height: 1,
+                  indent: AppSpace.gutter,
+                  endIndent: AppSpace.gutter,
+                  color: colors.divider,
                 ),
-            const Divider(height: 1),
-            const SectionHeader('我发出的申请'),
-            if (pending.isEmpty)
-              const ListTile(title: Text('没有申请中的群组'))
-            else
-              for (final g in pending)
-                ListTile(
-                  title: Text(g.name),
-                  subtitle: Text(
-                    '群主 ${g.creator}',
-                    style: TextStyle(fontSize: 12, color: colors.meta),
-                  ),
-                  trailing: Text(
-                    '待同意',
-                    style: TextStyle(fontSize: 12, color: colors.meta),
-                  ),
-                ),
-          ],
-        ),
+                itemBuilder: (_, i) => rows[i],
+              ),
       ),
     );
   }

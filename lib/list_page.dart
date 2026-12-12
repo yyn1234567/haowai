@@ -17,17 +17,18 @@ import 'cloud_store.dart';
 import 'display_settings.dart';
 import 'edit_page.dart';
 import 'groups.dart';
-import 'groups_page.dart';
+import 'hidden_page.dart';
 import 'hidden_store.dart';
 import 'image_store.dart';
 import 'model.dart';
 import 'native.dart';
-import 'onboarding_page.dart';
 import 'popup_flow.dart';
 import 'preview_page.dart';
 import 'profile_page.dart';
 import 'reminder.dart';
+import 'settings_page.dart';
 import 'status.dart';
+import 'sync_dialog.dart';
 import 'sync_engine.dart';
 import 'theme.dart';
 import 'time_display.dart';
@@ -55,7 +56,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   int _serverOffset = 0;
 
   // 本机版本号
-  String _version = '1.6.1';
+  String _version = '2.0.1';
   String? _skippedVersion;
   bool _checkingUpdate = false;
   bool _booted = false;
@@ -66,13 +67,14 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   final ScrollController _scrollController = ScrollController();
 
-  // 0 = 我的，1 = 云端
+  // 0 = 我的，1 = 云端（登录后才有）
   int _tab = 0;
 
   final ValueNotifier<AppStatus> _status = ValueNotifier(AppStatus.idle);
   Timer? _statusTimer;
   Timer? _clockTimer;
   int _lastTickNow = 0;
+  bool _permissionPrompted = false;
 
   // 本机保存失败提示、日历同步防抖、图片回收、前台定时同步
   int _lastSaveErrorSeq = 0;
@@ -86,7 +88,9 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   int _failStreak = 0;
   DateTime _nextSyncAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _creating = false;
-  bool _guide = !accountStore.guideSeen && accountStore.online;
+
+  // 第一次打开 App 的标题引导（2.0.1 起从登录后移到第一次启动）
+  bool _guide = !accountStore.guideSeen;
 
   @override
   void initState() {
@@ -105,6 +109,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _resumed = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.resumed) {
+      unawaited(_recheckPermission());
       unawaited(_syncReminders());
       unawaited(_sync(silent: true));
     }
@@ -206,7 +211,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
         SnackBar(
           content: const Text('日历权限被关闭'),
           duration: const Duration(seconds: 6),
-          action: SnackBarAction(label: '重新开启', onPressed: _reopenCalendar),
+          action: SnackBarAction(label: '前往开启', onPressed: _openCalendarSettings),
         ),
       );
       return;
@@ -220,17 +225,51 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     );
   }
 
-  // 日历权限被关掉后点“重新开启”：再弹一次系统权限申请。
-  Future<void> _reopenCalendar() async {
-    final r = await Native.requestCalendarPermission();
+  Future<void> _openCalendarSettings() async {
+    await Native.openCalendarSettings();
+  }
+
+  // 启动时检查日历权限：被关掉过才提示，按钮直接去系统设置，不再重新弹权限框。
+  Future<void> _checkCalendarPermission(bool granted) async {
+    if (granted) {
+      await reminderStore.markCalendarGranted();
+      return;
+    }
+    if (!reminderStore.calendarEverGranted) return;
+    if (_permissionPrompted || !mounted) return;
+    _permissionPrompted = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('日历权限已关闭'),
+          content: const Text('公告提醒需要日历权限。去系统设置里打开后，提醒才会继续同步。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('前往开启'),
+            ),
+          ],
+        ),
+      );
+      if (go == true) await Native.openCalendarSettings();
+    });
+  }
+
+  Future<void> _recheckPermission() async {
     if (!mounted) return;
-    if (r == 'granted') {
+    final granted = await Native.calendarPermission();
+    if (!mounted) return;
+    if (granted) {
       await reminderStore.markCalendarGranted();
       reminderStore.refresh();
       _scheduleCalendarSync();
-      return;
     }
-    _snack('日历权限仍未开启');
   }
 
   // 只回收没有被任何未删除公告引用的本地图片；24 小时保护编辑中的图。
@@ -317,9 +356,8 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     if (!boardStore.loaded) await boardStore.load();
     if (!cloudStore.loaded) await cloudStore.load();
     await reminderStore.attachBlocks(boardStore.blocks);
-    if (await Native.calendarPermission()) {
-      await reminderStore.markCalendarGranted();
-    }
+    final calendarGranted = await Native.calendarPermission();
+    if (calendarGranted) await reminderStore.markCalendarGranted();
     _reminderRev = reminderStore.calendarRevision;
     _refreshItems();
     if (!boardStore.readOnly) {
@@ -351,18 +389,30 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     _booted = true;
     _lastTickNow = _nowSec;
     _startSyncTimer();
+    if (!accountStore.online) {
+      _setStatus(AppStatus.offline, autoClear: false);
+      unawaited(_checkCalendarPermission(calendarGranted));
+      return;
+    }
     // 老账号升级后补绑当前手机
     unawaited(_bindDevice());
     // 第一次同步显示「同步中」，避免用户不知道数据在更新。
     await _sync();
     if (!mounted) return;
-    if (accountStore.online) {
-      // 首页弹窗优先于更新提示：管理员发的公告先看，再问要不要更新。
-      await PopupFlow(
-        api: _api,
-        device: boardStore.deviceId,
-      ).showPending(context);
-      await _checkUpdate();
+    _showApprovedToasts();
+    unawaited(_checkCalendarPermission(calendarGranted));
+    // 首页弹窗优先于更新提示：管理员发的公告先看，再问要不要更新。
+    await PopupFlow(
+      api: _api,
+      device: boardStore.deviceId,
+    ).showPending(context);
+    await _checkUpdate();
+  }
+
+  void _showApprovedToasts() {
+    for (final g in groupStore.takeApproved()) {
+      _snack('${g.name} 已通过你的申请');
+      break;
     }
   }
 
@@ -433,7 +483,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   Future<void> _sync({bool silent = false}) async {
     if (!mounted) return;
     if (!accountStore.online) {
-      _setStatus(AppStatus.offline);
+      _setStatus(AppStatus.offline, autoClear: false);
       return;
     }
     if (!silent) _setStatus(AppStatus.connecting, autoClear: false);
@@ -486,6 +536,10 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   // 检查更新。manual=true 时给反馈
   Future<void> _checkUpdate({bool manual = false}) async {
     if (_checkingUpdate || !_booted) return;
+    if (!accountStore.online) {
+      if (manual) _snack('离线模式不能检查更新');
+      return;
+    }
     _checkingUpdate = true;
     if (manual) _setStatus(AppStatus.checking);
     try {
@@ -528,7 +582,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
         ),
       );
       if (changed == true && mounted) {
-        // 本地保存已经完成，这里只是尽快把已上传公告的改动推上去
+        // 本地保存已经完成，这里只是尽快把已同步公告的改动推上去
         unawaited(_sync());
       }
     } finally {
@@ -537,6 +591,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   }
 
   Future<void> _openPreview(Block block) async {
+    final entry = boardStore.entryOf(block.id);
     final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => PreviewPage(
@@ -545,12 +600,42 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
           nowSec: _nowSec,
           completed: _completed.contains(block.id),
           onToggleCompleted: (v) => _setCompleted(block.id, v),
+          onOpenSyncScope: entry == null ? null : () => _openSyncScope(block.id),
         ),
       ),
     );
     if (!mounted) return;
     setState(() {});
     if (changed == true) unawaited(_sync());
+  }
+
+  Future<void> _openSyncScope(String id) async {
+    final groups = groupStore.groups;
+    if (groups.isEmpty) {
+      _snack('还没有加入群组');
+      return;
+    }
+    final current = syncEngine.syncGroupsOf(id);
+    final selected = current.isEmpty
+        ? syncScopePrefs.defaults(groups)
+        : current;
+    final picked = await showSyncScopeDialog(
+      context,
+      title: current.isEmpty ? '同步公告' : '修改同步范围',
+      groups: groups,
+      selected: selected,
+      confirmLabel: current.isEmpty ? '同步' : '确定',
+    );
+    if (picked == null || !mounted) return;
+    try {
+      await syncEngine.setSyncGroups(id, picked);
+      await syncScopePrefs.save(picked);
+      if (mounted) _snack(current.isEmpty ? '已同步' : '已更新同步范围');
+    } on ApiException catch (e) {
+      _snack(e.message);
+    } catch (e) {
+      _snack('$e');
+    }
   }
 
   Future<void> _bindDevice() async {
@@ -564,13 +649,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  Future<void> _openGroups() async {
-    await Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => const GroupsPage()));
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _openProfile() async {
+  Future<void> _openTitle() async {
     if (_guide) {
       setState(() => _guide = false);
       await accountStore.markGuideSeen();
@@ -579,22 +658,27 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     if (accountStore.offline) {
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => const OnboardingPage(canCancel: true),
+          builder: (_) => SettingsPage(
+            api: _api,
+            currentVersion: _version,
+            onCheckUpdate: () => _checkUpdate(manual: true),
+            showJoinEntry: true,
+          ),
         ),
       );
-      if (mounted) setState(() {});
-      return;
-    }
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => ProfilePage(
-          api: _api,
-          currentVersion: _version,
-          onCheckUpdate: () => _checkUpdate(manual: true),
+    } else {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => ProfilePage(
+            api: _api,
+            currentVersion: _version,
+            onCheckUpdate: () => _checkUpdate(manual: true),
+          ),
         ),
-      ),
-    );
+      );
+    }
     if (!mounted) return;
+    _showApprovedToasts();
     setState(() {});
   }
 
@@ -608,10 +692,26 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   // ---------- 云端页操作 ----------
 
+  Future<void> _receive(CloudItem item) async {
+    final targets = groupStore.groups
+        .where((g) => !g.isPublic && g.id != item.groupId)
+        .toList();
+    if (targets.isNotEmpty) {
+      final choice = await showTransferDialog(context, targets: targets);
+      if (!mounted || choice == null) return;
+      if (choice == transferLocalValue) {
+        await syncEngine.adopt(item.id);
+        return;
+      }
+      await syncEngine.adoptTransfer(item, choice);
+      return;
+    }
+    await syncEngine.adopt(item.id);
+  }
+
   Future<void> _openCloudPreview(CloudItem item) async {
-    final block = item.block;
+    final block = item.block ?? item.local;
     if (block == null) return;
-    final onlyCloud = item.tag == CloudTag.added;
     final hidden = hiddenStore.contains(item.id);
     final actions = <PreviewAction>[
       PreviewAction(
@@ -628,10 +728,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     switch (item.tag) {
       case CloudTag.added:
         actions.add(
-          PreviewAction(
-            label: '接收',
-            onPressed: () => syncEngine.adopt(item.id),
-          ),
+          PreviewAction(label: '接收', onPressed: () => _receive(item)),
         );
       case CloudTag.modified:
         actions.add(
@@ -655,26 +752,23 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
         );
         actions.add(
           PreviewAction(
-            label: '用我的',
-            onPressed: () async {
-              final result = await syncEngine.useMine(item.id);
-              if (result.status == UploadStatus.failed) {
-                throw ApiException(result.message);
-              }
-              if (result.status == UploadStatus.serverNewer) {
-                throw ApiException('云端又更新了，请重新处理');
-              }
-            },
-          ),
-        );
-        actions.add(
-          PreviewAction(
             label: '用云端',
             onPressed: () => syncEngine.useCloud(item.id),
           ),
         );
       case CloudTag.removed:
-        break;
+        actions.add(
+          PreviewAction(
+            label: '保留本地',
+            onPressed: () => syncEngine.keepLocal(item.id),
+          ),
+        );
+        actions.add(
+          PreviewAction(
+            label: '删除本地',
+            onPressed: () => syncEngine.removeLocal(item.id),
+          ),
+        );
     }
     await Navigator.of(context).push<bool>(
       MaterialPageRoute(
@@ -684,9 +778,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
           nowSec: _nowSec,
           readOnly: true,
           actions: actions,
-          onDelete: onlyCloud
-              ? () => syncEngine.deleteRemote(item.id)
-              : () => syncEngine.deleteCloudOnly(item.id),
         ),
       ),
     );
@@ -694,28 +785,10 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     setState(() {});
   }
 
-  Future<void> _removeCloudLocal(String id) async {
-    final ok = await showAppConfirm(
-      context,
-      title: '删除本机这条？',
-      message: '云端已经删除了它，删除后本机也不再保留',
-      confirmLabel: '删除',
-      destructive: true,
+  Future<void> _openHidden() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const HiddenPage()),
     );
-    if (!ok || !mounted) return;
-    await syncEngine.removeLocal(id);
-    if (!mounted) return;
-    setState(() {});
-  }
-
-  Future<void> _keepCloudLocal(String id) async {
-    await syncEngine.keepLocal(id);
-    if (!mounted) return;
-    setState(() {});
-  }
-
-  Future<void> _clearConflicts() async {
-    await boardStore.clearConflicts();
     if (mounted) setState(() {});
   }
 
@@ -730,14 +803,16 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final online = accountStore.online;
     final cloudItems = syncEngine.cloudItems;
+    final tab = online ? _tab : 0;
     return Stack(
       children: [
         Scaffold(
           appBar: AppBar(
             titleSpacing: AppSpace.gutter,
             title: GestureDetector(
-              onTap: _openProfile,
+              onTap: _openTitle,
               behavior: HitTestBehavior.opaque,
               child: const Padding(
                 padding: EdgeInsets.symmetric(vertical: 8),
@@ -748,11 +823,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
               ),
             ),
             actions: [
-              IconButton(
-                tooltip: '群组',
-                onPressed: _openGroups,
-                icon: const Icon(Icons.groups_outlined, size: 22),
-              ),
               ValueListenableBuilder<AppStatus>(
                 valueListenable: _status,
                 builder: (_, status, _) => _StatusBadge(
@@ -762,42 +832,39 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
               ),
               const SizedBox(width: AppSpace.m),
             ],
-            bottom: _HomeTabs(
-              tab: _tab,
-              cloudCount: cloudItems.length,
-              onChanged: (i) => setState(() => _tab = i),
-            ),
+            bottom: online
+                ? _HomeTabs(
+                    tab: tab,
+                    cloudCount: cloudItems.length,
+                    onChanged: (i) => setState(() => _tab = i),
+                  )
+                : null,
           ),
           body: IndexedStack(
-            index: _tab,
+            index: tab,
             children: [
               _buildMine(),
-              if (_loading)
-                const Center(child: CircularProgressIndicator(strokeWidth: 2))
+              if (online)
+                _loading
+                    ? const Center(
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : CloudPage(
+                        items: cloudItems,
+                        nowSec: _nowSec,
+                        onRefresh: () => _sync(),
+                        onOpen: _openCloudPreview,
+                        onOpenHidden: _openHidden,
+                        hiddenIds: hiddenStore.ids,
+                        groupNameOf: groupStore.nameOf,
+                        conflicts: boardStore.conflicts,
+                        onClearConflicts: () => boardStore.clearConflicts(),
+                      )
               else
-                CloudPage(
-                  items: cloudItems,
-                  nowSec: _nowSec,
-                  onRefresh: () => _sync(),
-                  onOpen: _openCloudPreview,
-                  onRemoveLocal: _removeCloudLocal,
-                  onKeepLocal: _keepCloudLocal,
-                  hiddenIds: hiddenStore.ids,
-                  onHide: (id) async {
-                    await hiddenStore.hide(id);
-                    if (mounted) setState(() {});
-                  },
-                  onUnhide: (id) async {
-                    await hiddenStore.unhide(id);
-                    if (mounted) setState(() {});
-                  },
-                  groupNameOf: groupStore.nameOf,
-                  conflicts: boardStore.conflicts,
-                  onClearConflicts: _clearConflicts,
-                ),
+                const SizedBox.shrink(),
             ],
           ),
-          floatingActionButton: _tab == 0
+          floatingActionButton: tab == 0
               ? Padding(
                   padding: const EdgeInsets.only(right: 6, bottom: 8),
                   child: FloatingActionButton(
@@ -816,20 +883,22 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     );
   }
 
-  // 第一次登录的引导：背景虚化 + 指向左上角标题的曲虚线
+  // 第一次打开 App 的引导：只模糊标题以下的正文，曲虚线指向标题
   Widget _buildGuide(BuildContext context) {
     final colors = AppColors.of(context);
-    final top = MediaQuery.paddingOf(context).top;
-    final width = MediaQuery.sizeOf(context).width;
-    final start = Offset(width * 0.62, top + 220);
-    final end = Offset(88, top + 46);
+    final media = MediaQuery.of(context);
+    final width = media.size.width;
+    final bodyTop = media.padding.top + kToolbarHeight;
+    final start = Offset(width * 0.62, bodyTop + 180);
+    final end = Offset(96, media.padding.top + 40);
     return Positioned.fill(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: _openProfile,
+        onTap: _openTitle,
         child: Stack(
           children: [
             Positioned.fill(
+              top: bodyTop,
               child: BackdropFilter(
                 filter: ImageFilter.blur(sigmaX: 4, sigmaY: 4),
                 child: ColoredBox(color: Colors.black.withValues(alpha: 0.08)),
@@ -848,7 +917,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
             ),
             Positioned(
               left: start.dx - 8,
-              top: start.dy + 16,
+              top: start.dy + 18,
               child: IgnorePointer(
                 child: Text(
                   '点这里进入个人中心',
@@ -918,7 +987,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
               phase: b.phaseAt(now),
               completed: _completed.contains(b.id),
               pinned: reminderStore.isPinned(b.id),
-              uploaded: boardStore.isUploaded(b.id),
               nowSec: now,
               api: _api,
               last: i == display.length - 1,
@@ -1146,7 +1214,6 @@ class _BlockItem extends StatelessWidget {
     required this.phase,
     required this.completed,
     required this.pinned,
-    required this.uploaded,
     required this.nowSec,
     required this.api,
     required this.last,
@@ -1157,7 +1224,6 @@ class _BlockItem extends StatelessWidget {
   final BlockPhase phase;
   final bool completed;
   final bool pinned;
-  final bool uploaded;
   final int nowSec;
   final Api api;
   final bool last;
@@ -1226,9 +1292,7 @@ class _BlockItem extends StatelessWidget {
                         ],
                       ],
                     ),
-                    if (block.body.isNotEmpty &&
-                        bodyDisplayController.mode !=
-                            BodyDisplayMode.hidden) ...[
+                    if (block.body.isNotEmpty && showDetails) ...[
                       const SizedBox(height: 6),
                       _BodyPreview(
                         text: block.body,
@@ -1312,54 +1376,23 @@ class _BlockItem extends StatelessWidget {
                       ),
                     ],
                     const SizedBox(height: 10),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Text.rich(
-                            TextSpan(
-                              children: [
-                                TextSpan(
-                                  text: '${time.label}  ',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: metaColor,
-                                  ),
-                                ),
-                                TextSpan(
-                                  text: formatListTime(block, nowSec),
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w500,
-                                    color: timeColor,
-                                  ),
-                                ),
-                              ],
-                            ),
+                    Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(
+                            text: '${time.label}  ',
+                            style: TextStyle(fontSize: 12, color: metaColor),
                           ),
-                        ),
-                        if (!uploaded) ...[
-                          const SizedBox(width: 6),
-                          Padding(
-                            padding: const EdgeInsets.only(top: 2),
-                            child: Icon(
-                              Icons.cloud_off_outlined,
-                              size: 13,
-                              color: metaColor,
-                            ),
-                          ),
-                        ] else ...[
-                          const SizedBox(width: 6),
-                          Padding(
-                            padding: const EdgeInsets.only(top: 2),
-                            child: Icon(
-                              Icons.check_rounded,
-                              size: 13,
-                              color: colors.ongoingFg.withValues(alpha: 0.8),
+                          TextSpan(
+                            text: formatListTime(block, nowSec),
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                              color: timeColor,
                             ),
                           ),
                         ],
-                      ],
+                      ),
                     ),
                   ],
                 ),
@@ -1381,7 +1414,8 @@ class _BlockItem extends StatelessWidget {
               ),
           ],
         ),
-        if (!last) Divider(height: 1, thickness: 1, indent: 20, endIndent: 20),
+        if (!last)
+          Divider(height: 1, thickness: 1, indent: 20, endIndent: 20),
       ],
     );
   }

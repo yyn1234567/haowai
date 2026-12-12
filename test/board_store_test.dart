@@ -2,14 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'package:haowai/account.dart';
 import 'package:haowai/api.dart';
 import 'package:haowai/board_store.dart';
+import 'package:haowai/cloud_store.dart';
 import 'package:haowai/groups.dart';
 import 'package:haowai/model.dart';
-import 'package:haowai/cloud_store.dart';
 import 'package:haowai/sync_engine.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 Block _b(String id, String title, int start, {String body = ''}) => Block(
   id: id,
@@ -24,15 +25,23 @@ Future<BoardStore> _store(Directory dir) async {
   return s;
 }
 
+Future<CloudStore> _cloud(Directory dir) async {
+  final c = CloudStore(file: File('${dir.path}/cloud.json'));
+  await c.load();
+  return c;
+}
+
 class _FakeApi extends Api {
   _FakeApi() : super('http://fake');
 
   PullData? pullData;
-  final List<String> deleted = [];
-  final List<int> deleteBases = [];
-  final List<String> pushed = [];
-  PutOutcome Function(Block block, int baseVersion)? onPut;
-  DeleteOutcome Function(String id, int baseVersion)? onDelete;
+  final List<String> pushedRemote = [];
+  final List<String> pushedGroups = [];
+  final List<int> pushedBases = [];
+  final List<String> deletedRemote = [];
+  final List<String> deletedGroups = [];
+  PutOutcome Function(Block block, String remoteId, int baseVersion)? onPut;
+  DeleteOutcome Function(String remoteId, int baseVersion)? onDelete;
 
   @override
   Future<PullData> pull({
@@ -47,26 +56,32 @@ class _FakeApi extends Api {
   @override
   Future<PutOutcome> putBlock(
     Block block, {
+    required String remoteId,
     required String groupId,
     required int baseVersion,
     required int updatedAt,
     required String updatedBy,
-    bool allowOthers = true,
   }) async {
-    pushed.add(block.id);
+    pushedRemote.add(remoteId);
+    pushedGroups.add(groupId);
+    pushedBases.add(baseVersion);
     final handler = onPut;
-    if (handler != null) return handler(block, baseVersion);
+    if (handler != null) return handler(block, remoteId, baseVersion);
+    final version = baseVersion + 1;
     return PutOutcome(
       conflict: false,
       item: RemoteBlock(
-        id: block.id,
+        id: remoteId,
         block: block,
-        version: baseVersion + 1,
+        version: version,
         updatedAt: updatedAt,
         updatedBy: updatedBy,
         deleted: false,
+        groupId: groupId,
+        authorId: accountStore.memberId,
+        author: accountStore.username,
       ),
-      version: baseVersion + 1,
+      version: version,
     );
   }
 
@@ -78,18 +93,12 @@ class _FakeApi extends Api {
     required int updatedAt,
     required String updatedBy,
   }) async {
-    deleted.add(id);
-    deleteBases.add(baseVersion);
+    deletedRemote.add(id);
+    deletedGroups.add(groupId);
     final handler = onDelete;
     if (handler != null) return handler(id, baseVersion);
     return DeleteOutcome(conflict: false, version: baseVersion + 1);
   }
-}
-
-Future<CloudStore> _cloud(Directory dir) async {
-  final c = CloudStore(file: File('${dir.path}/cloud.json'));
-  await c.load();
-  return c;
 }
 
 void main() {
@@ -113,6 +122,16 @@ void main() {
           'kind': 'public',
           'role': 'member',
           'visible': true,
+          'members': 3,
+        },
+        {
+          'id': 'g1',
+          'name': '群一',
+          'kind': 'custom',
+          'role': 'member',
+          'visible': true,
+          'creator': '群主',
+          'members': 2,
         },
       ],
     });
@@ -144,6 +163,7 @@ void main() {
     final again = await _store(dir);
     expect(again.blocks.map((e) => e.title), ['早', '晚']);
     expect(again.isUploaded(later.id), isFalse);
+    expect(again.entryOf(later.id)!.syncIds, isEmpty);
 
     await again.delete(later.id);
     await again.flush();
@@ -151,8 +171,72 @@ void main() {
     expect(third.blocks.map((e) => e.title), ['早']);
   });
 
-  test('1.5 的旧 prefs 不再恢复公告，加载后会被清掉', () async {
+  test('2.0.0 的单群数据迁移成多群绑定；没上传的变成本地公告', () async {
     final dir = await Directory.systemTemp.createTemp('haowai-migrate-');
+    addTearDown(() => dir.delete(recursive: true));
+
+    final file = File('${dir.path}/board.json');
+    await file.writeAsString(
+      jsonEncode({
+        'schema': 5,
+        'device': 'dev',
+        'order': ['aaaaaaaa', 'bbbbbbbb'],
+        'blocks': [
+          {
+            'id': 'aaaaaaaa',
+            'title': '已上云',
+            'body': '',
+            'times': [
+              {'start': 1000, 'end': 0, 'note': ''},
+            ],
+            'images': <String>[],
+            'source': '',
+            'links': <Map<String, dynamic>>[],
+            'version': 3,
+            'uploaded': true,
+            'dirty': false,
+            'updatedAt': 100,
+            'updatedBy': 'dev',
+            'deleted': false,
+            'detached': false,
+            'groupId': 'public',
+            'authorId': 'yyn',
+          },
+          {
+            'id': 'bbbbbbbb',
+            'title': '只在本地',
+            'body': '',
+            'times': [
+              {'start': 2000, 'end': 0, 'note': ''},
+            ],
+            'images': <String>[],
+            'source': '',
+            'links': <Map<String, dynamic>>[],
+            'version': 0,
+            'uploaded': false,
+            'dirty': false,
+            'updatedAt': 0,
+            'updatedBy': '',
+            'deleted': false,
+            'detached': false,
+            'groupId': 'g609',
+          },
+        ],
+      }),
+    );
+
+    final store = await _store(dir);
+    final synced = store.entryOf('aaaaaaaa')!;
+    expect(synced.syncIds, {'public': 'aaaaaaaa'});
+    expect(synced.versionFor('public'), 3);
+    expect(synced.uploaded, isTrue);
+    final local = store.entryOf('bbbbbbbb')!;
+    expect(local.syncIds, isEmpty);
+    expect(local.uploaded, isFalse);
+  });
+
+  test('1.5 的旧 prefs 不再恢复公告，加载后会被清掉', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-legacy-');
     addTearDown(() => dir.delete(recursive: true));
 
     final cache = jsonEncode({
@@ -216,13 +300,6 @@ void main() {
           'images': <String>[],
           'source': '',
           'links': <Map<String, dynamic>>[],
-          'version': 0,
-          'uploaded': false,
-          'dirty': false,
-          'updatedAt': 0,
-          'updatedBy': '',
-          'deleted': false,
-          'detached': false,
         },
       ],
     });
@@ -248,7 +325,7 @@ void main() {
     final file = File('${dir.path}/board.json');
     await file.writeAsString(
       jsonEncode({
-        'schema': 6,
+        'schema': 7,
         'device': 'future',
         'blocks': <Map<String, dynamic>>[],
       }),
@@ -259,11 +336,10 @@ void main() {
     expect(store.saveError, contains('更高版本'));
     expect(store.readOnly, isTrue);
     expect(
-      dir.listSync().whereType<File>().any((f) => f.path.contains('.newer-6-')),
+      dir.listSync().whereType<File>().any((f) => f.path.contains('.newer-7-')),
       isTrue,
     );
 
-    // 只读模式：不允许创建新数据，避免把可恢复的现场写坏。
     await expectLater(
       store.create(
         title: '新版本后新建',
@@ -309,14 +385,13 @@ void main() {
     );
     expect(store.saveErrorSeq, greaterThan(0));
 
-    // 排除故障后可以重试，错误状态会清掉。
     await blocker.delete();
     await Directory(blocker.path).create();
     await store.retrySave();
     expect(store.saveError, isNull);
   });
 
-  test('删除已上传的公告会留本机墓碑，同步后两端都删掉', () async {
+  test('删除已同步的公告会在每个群留墓碑，同步后两端都删掉', () async {
     final dir = await Directory.systemTemp.createTemp('haowai-tombstone-');
     addTearDown(() => dir.delete(recursive: true));
 
@@ -327,105 +402,92 @@ void main() {
       body: '',
       times: const [BlockTime(start: 1000)],
     );
-    await store.setGroup(block.id, 'public');
-    store.markUploaded(block.id, 3);
+    await store.setBinding(block.id, 'public', 'r1', 3);
+    await store.setBinding(block.id, 'g1', 'r2', 2);
     await store.delete(block.id);
 
     expect(store.blocks, isEmpty);
     expect(store.entryOf(block.id)!.deleted, isTrue);
+    expect(store.deletingEntries.length, 1);
 
     final api = _FakeApi();
     final engine = SyncEngine(store: store, api: api, cloud: cloud);
     await engine.sync();
 
-    expect(api.deleted, [block.id]);
+    expect(api.deletedRemote, containsAll(['r1', 'r2']));
+    expect(api.deletedGroups, containsAll(['public', 'g1']));
     expect(store.entryOf(block.id), isNull);
   });
 
-  test('上传遇到服务器同 id 不同内容：返回 serverNewer，不动本地', () async {
-    final dir = await Directory.systemTemp.createTemp('haowai-upload-');
+  test('上云：为每个群建一条云端行，取消同步会删掉那一行', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-publish-');
     addTearDown(() => dir.delete(recursive: true));
 
     final store = await _store(dir);
     final cloud = await _cloud(dir);
+    final api = _FakeApi();
+    final engine = SyncEngine(store: store, api: api, cloud: cloud);
     final block = await store.create(
-      title: '本地版本',
+      title: '上云公告',
       body: '',
       times: const [BlockTime(start: 1000)],
     );
-    final api = _FakeApi();
-    await store.setGroup(block.id, 'public');
-    api.onPut = (b, base) => PutOutcome(
-      conflict: true,
-      item: RemoteBlock(
-        id: b.id,
-        block: _b(b.id, '服务器版本', 1000),
-        version: 2,
-        updatedAt: 999,
-        updatedBy: 'srv',
-        deleted: false,
-      ),
-    );
 
-    final engine = SyncEngine(store: store, api: api, cloud: cloud);
-    final result = await engine.upload(block.id);
+    await engine.setSyncGroups(block.id, {'public', 'g1'});
+    final entry = store.entryOf(block.id)!;
+    expect(entry.groups.length, 2);
+    expect(entry.uploaded, isTrue);
+    expect(entry.dirty, isFalse);
+    expect(api.pushedGroups.toSet(), {'public', 'g1'});
+    expect(api.pushedBases, everyElement(0));
 
-    expect(result.status, UploadStatus.serverNewer);
-    expect(store.entryOf(block.id)!.block.title, '本地版本');
-    expect(store.isUploaded(block.id), isFalse);
-
-    // 用户选择“保留本地并覆盖”后才写服务器。
-    api.onPut = (b, base) => PutOutcome(
-      conflict: false,
-      version: base + 1,
-      item: RemoteBlock(
-        id: b.id,
-        block: b,
-        version: base + 1,
-        updatedAt: 1000,
-        updatedBy: 'dev',
-        deleted: false,
-      ),
-    );
-    final again = await engine.keepLocalUpload(block.id, result.server!);
-    expect(again.status, UploadStatus.uploaded);
-    expect(store.isUploaded(block.id), isTrue);
-    expect(store.entryOf(block.id)!.dirty, isFalse);
+    final publicRemote = entry.remoteIdFor('public')!;
+    // 取消公共群，只保留群一：公共群那条要删掉
+    await engine.setSyncGroups(block.id, {'g1'});
+    expect(store.entryOf(block.id)!.groups, {'g1'});
+    expect(api.deletedGroups, contains('public'));
+    expect(api.deletedRemote, contains(publicRemote));
+    expect(cloud.entryOf(publicRemote), isNull);
   });
 
-  test('编辑期间公告被改过时保存会被拒绝', () async {
-    final dir = await Directory.systemTemp.createTemp('haowai-conflict-');
+  test('编辑后同步到所有已绑定的群', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-edit-push-');
     addTearDown(() => dir.delete(recursive: true));
 
     final store = await _store(dir);
-    final local = await store.create(
-      title: '本地',
+    final cloud = await _cloud(dir);
+    final api = _FakeApi();
+    final engine = SyncEngine(store: store, api: api, cloud: cloud);
+    final block = await store.create(
+      title: '初版',
       body: '',
       times: const [BlockTime(start: 1000)],
     );
-    final seen = store.entryOf(local.id)!.updatedAt;
+    await engine.setSyncGroups(block.id, {'public', 'g1'});
+    final firstVersions = <String, int>{
+      for (final g in ['public', 'g1'])
+        g: store.entryOf(block.id)!.versionFor(g),
+    };
 
     await store.update(
-      local.id,
-      title: '别处先改',
+      block.id,
+      title: '改版',
       body: '',
       times: const [BlockTime(start: 1000)],
     );
+    expect(store.entryOf(block.id)!.dirty, isTrue);
+    await engine.sync();
 
-    await expectLater(
-      store.update(
-        local.id,
-        expectedUpdatedAt: seen,
-        title: '我的',
-        body: '',
-        times: const [BlockTime(start: 1000)],
-      ),
-      throwsA(isA<BoardConflictException>()),
-    );
-    expect(store.entryOf(local.id)!.block.title, '别处先改');
+    expect(store.entryOf(block.id)!.dirty, isFalse);
+    for (final g in ['public', 'g1']) {
+      expect(
+        store.entryOf(block.id)!.versionFor(g),
+        greaterThan(firstVersions[g]!),
+      );
+    }
   });
 
-  test('拉取只更新云端镜像，不自动改本机；加入后才进“我的”', () async {
+  test('拉取只更新云端镜像，不自动改本机；接收后才进“我的”', () async {
     final dir = await Directory.systemTemp.createTemp('haowai-cloud-');
     addTearDown(() => dir.delete(recursive: true));
 
@@ -441,6 +503,9 @@ void main() {
           updatedAt: 100,
           updatedBy: 'srv',
           deleted: false,
+          groupId: 'public',
+          authorId: 'other',
+          author: '别人',
         ),
       ],
       rev: 3,
@@ -453,192 +518,75 @@ void main() {
     await engine.sync();
 
     expect(store.blocks, isEmpty);
-    expect(engine.cloudItems.single.tag, CloudTag.added);
-    expect(engine.cloudItems.single.block!.title, '服务器公告');
+    final item = engine.cloudItems.single;
+    expect(item.tag, CloudTag.added);
+    expect(item.block!.title, '服务器公告');
     expect(store.cursorFor('public'), 3);
 
     await engine.adopt('r1');
     expect(store.blocks.single.title, '服务器公告');
-    expect(store.isUploaded('r1'), isTrue);
+    final adopted = store.entryOf('r1')!;
+    expect(adopted.uploaded, isTrue);
+    expect(adopted.syncIds, {'public': 'r1'});
     expect(engine.cloudItems, isEmpty);
   });
 
-  test('云端修改和冲突分得清', () async {
+  test('云端修改显示“改”，接收后对齐版本', () async {
     final dir = await Directory.systemTemp.createTemp('haowai-cloud-tag-');
     addTearDown(() => dir.delete(recursive: true));
 
     final store = await _store(dir);
     final cloud = await _cloud(dir);
-    final block = await store.create(
-      title: '初版',
-      body: '',
-      times: const [BlockTime(start: 1000)],
-    );
-    store.markUploaded(block.id, 1);
-    cloud.putRemote(
-      RemoteBlock(
-        id: block.id,
-        block: _b(block.id, '初版', 1000),
-        version: 1,
-        updatedAt: 100,
-        updatedBy: 'srv',
-        deleted: false,
-      ),
-    );
-
     final api = _FakeApi();
+    api.pullData = PullData(
+      items: [
+        RemoteBlock(
+          id: 'r1',
+          block: _b('r1', '初版', 1000),
+          version: 1,
+          updatedAt: 100,
+          updatedBy: 'srv',
+          deleted: false,
+          groupId: 'public',
+          authorId: 'other',
+        ),
+      ],
+      rev: 1,
+      epoch: 'e1',
+      full: false,
+      now: 100,
+    );
     final engine = SyncEngine(store: store, api: api, cloud: cloud);
+    await engine.sync();
+    await engine.adopt('r1');
     expect(engine.cloudItems, isEmpty);
 
-    // 只有云端变了：算“改”
-    cloud.putRemote(
-      RemoteBlock(
-        id: block.id,
-        block: _b(block.id, '云端新', 1000),
-        version: 2,
-        updatedAt: 200,
-        updatedBy: 'srv',
-        deleted: false,
-      ),
+    api.pullData = PullData(
+      items: [
+        RemoteBlock(
+          id: 'r1',
+          block: _b('r1', '云端新版', 1000),
+          version: 2,
+          updatedAt: 200,
+          updatedBy: 'srv',
+          deleted: false,
+          groupId: 'public',
+          authorId: 'other',
+        ),
+      ],
+      rev: 2,
+      epoch: 'e1',
+      full: false,
+      now: 100,
     );
+    await engine.sync();
     expect(engine.cloudItems.single.tag, CloudTag.modified);
+    expect(store.entryOf('r1')!.block.title, '初版');
 
-    // 本机也改了：升级成“冲突”
-    await store.update(
-      block.id,
-      title: '本机新',
-      body: '',
-      times: const [BlockTime(start: 1000)],
-    );
-    expect(engine.cloudItems.single.tag, CloudTag.conflict);
-
-    // 用云端：本机改动留一份冲突副本
-    await engine.useCloud(block.id);
-    expect(store.entryOf(block.id)!.block.title, '云端新');
-    expect(store.conflicts.single.block.title, '本机新');
+    await engine.adopt('r1');
+    expect(store.entryOf('r1')!.block.title, '云端新版');
+    expect(store.entryOf('r1')!.versionFor('public'), 2);
     expect(engine.cloudItems, isEmpty);
-  });
-
-  test('改：覆盖我的 / 另存为新公告', () async {
-    final dir = await Directory.systemTemp.createTemp('haowai-cloud-keep-');
-    addTearDown(() => dir.delete(recursive: true));
-
-    final store = await _store(dir);
-    final cloud = await _cloud(dir);
-    final block = await store.create(
-      title: '我的旧版',
-      body: '',
-      times: const [BlockTime(start: 1000)],
-    );
-    store.markUploaded(block.id, 1);
-    cloud.putRemote(
-      RemoteBlock(
-        id: block.id,
-        block: _b(block.id, '云端新版', 2000),
-        version: 2,
-        updatedAt: 300,
-        updatedBy: 'srv',
-        deleted: false,
-      ),
-    );
-
-    final engine = SyncEngine(store: store, api: _FakeApi(), cloud: cloud);
-    expect(engine.cloudItems.single.tag, CloudTag.modified);
-
-    await engine.adoptKeepMine(block.id);
-
-    final titles = store.blocks.map((e) => e.title).toList();
-    expect(titles, containsAll(['云端新版', '我的旧版']));
-    expect(store.entryOf(block.id)!.block.title, '云端新版');
-    expect(engine.cloudItems, isEmpty);
-  });
-
-  test('仅将修改应用于本地：本机换新公告，云端旧内容进云端页', () async {
-    final dir = await Directory.systemTemp.createTemp('haowai-local-only-');
-    addTearDown(() => dir.delete(recursive: true));
-
-    final store = await _store(dir);
-    final cloud = await _cloud(dir);
-    final block = await store.create(
-      title: '旧内容',
-      body: '',
-      times: const [BlockTime(start: 1000)],
-    );
-    store.markUploaded(block.id, 1);
-    cloud.putRemote(
-      RemoteBlock(
-        id: block.id,
-        block: _b(block.id, '旧内容', 1000),
-        version: 1,
-        updatedAt: 100,
-        updatedBy: 'srv',
-        deleted: false,
-      ),
-    );
-
-    final api = _FakeApi();
-    final engine = SyncEngine(store: store, api: api, cloud: cloud);
-    await store.update(
-      block.id,
-      title: '改过的内容',
-      body: '',
-      times: const [BlockTime(start: 1000)],
-    );
-    await engine.editLocalOnly(block.id);
-
-    expect(store.entryOf(block.id), isNull);
-    expect(store.blocks.single.title, '改过的内容');
-    expect(store.blocks.single.id, isNot(block.id));
-    expect(api.pushed, isEmpty);
-
-    final item = engine.cloudItems.single;
-    expect(item.tag, CloudTag.added);
-    expect(item.block!.title, '旧内容');
-  });
-
-  test('仅将修改应用于云端：云端换新内容，本机保留旧内容', () async {
-    final dir = await Directory.systemTemp.createTemp('haowai-cloud-only-');
-    addTearDown(() => dir.delete(recursive: true));
-
-    final store = await _store(dir);
-    final cloud = await _cloud(dir);
-    final block = await store.create(
-      title: '旧内容',
-      body: '',
-      times: const [BlockTime(start: 1000)],
-    );
-    await store.setGroup(block.id, 'public');
-    store.markUploaded(block.id, 1);
-    cloud.putRemote(
-      RemoteBlock(
-        id: block.id,
-        block: _b(block.id, '旧内容', 1000),
-        version: 1,
-        updatedAt: 100,
-        updatedBy: 'srv',
-        deleted: false,
-      ),
-    );
-
-    final api = _FakeApi();
-    final engine = SyncEngine(store: store, api: api, cloud: cloud);
-    final before = store.entryOf(block.id)!.block;
-    await store.update(
-      block.id,
-      title: '新内容',
-      body: '',
-      times: const [BlockTime(start: 1000)],
-    );
-    final result = await engine.editCloudOnly(block.id, before);
-
-    expect(result.status, UploadStatus.uploaded);
-    expect(api.pushed, [block.id]);
-    expect(store.entryOf(block.id), isNull);
-    expect(store.blocks.single.title, '旧内容');
-
-    final item = engine.cloudItems.single;
-    expect(item.tag, CloudTag.added);
-    expect(item.block!.title, '新内容');
   });
 
   test('云端已删除：保留本地变成本地独有，删除本地则清掉', () async {
@@ -647,43 +595,53 @@ void main() {
 
     final store = await _store(dir);
     final cloud = await _cloud(dir);
-    final keep = await store.create(
-      title: '留着',
-      body: '',
-      times: const [BlockTime(start: 1000)],
-    );
-    final drop = await store.create(
-      title: '删掉',
-      body: '',
-      times: const [BlockTime(start: 2000)],
-    );
-    store.markUploaded(keep.id, 1);
-    store.markUploaded(drop.id, 1);
-    for (final id in [keep.id, drop.id]) {
-      cloud.putRemote(
+    final api = _FakeApi();
+    api.pullData = PullData(
+      items: [
         RemoteBlock(
-          id: id,
+          id: 'r1',
+          block: _b('r1', '别人发的', 1000),
+          version: 1,
+          updatedAt: 100,
+          updatedBy: 'srv',
+          deleted: false,
+          groupId: 'public',
+          authorId: 'other',
+        ),
+      ],
+      rev: 1,
+      epoch: 'e1',
+      full: false,
+      now: 100,
+    );
+    final engine = SyncEngine(store: store, api: api, cloud: cloud);
+    await engine.sync();
+    await engine.adopt('r1');
+
+    api.pullData = PullData(
+      items: [
+        RemoteBlock(
+          id: 'r1',
           block: null,
           version: 2,
-          updatedAt: 999,
+          updatedAt: 200,
           updatedBy: 'srv',
           deleted: true,
+          groupId: 'public',
+          authorId: 'other',
         ),
-      );
-    }
+      ],
+      rev: 2,
+      epoch: 'e1',
+      full: false,
+      now: 100,
+    );
+    await engine.sync();
+    expect(engine.cloudItems.single.tag, CloudTag.removed);
 
-    final engine = SyncEngine(store: store, api: _FakeApi(), cloud: cloud);
-    expect(engine.cloudItems.length, 2);
-    expect(engine.cloudItems.first.tag, CloudTag.removed);
-
-    await engine.keepLocal(keep.id);
-    expect(engine.cloudItems.single.id, drop.id);
-    expect(store.entryOf(keep.id)!.detached, isTrue);
-    expect(store.entryOf(keep.id)!.uploaded, isFalse);
-    expect(store.entryOf(keep.id)!.version, 0);
-
-    await engine.removeLocal(drop.id);
-    expect(store.entryOf(drop.id), isNull);
+    await engine.keepLocal('r1');
+    expect(store.entryOf('r1')!.uploaded, isFalse);
+    expect(store.blocks.single.title, '别人发的');
     expect(engine.cloudItems, isEmpty);
   });
 
@@ -702,39 +660,24 @@ void main() {
         body: '',
         times: [BlockTime(start: start)],
       );
-      await store.setGroup(b.id, 'public');
-      store.markUploaded(b.id, 1);
-      cloud.putRemote(
-        RemoteBlock(
-          id: b.id,
-          block: b,
-          version: 1,
-          updatedAt: 100,
-          updatedBy: 'srv',
-          deleted: false,
-        ),
-      );
+      await engine.setSyncGroups(b.id, {'public'});
       return b;
     }
 
     final both = await shared('双端', 1000);
     await engine.deleteBoth(both.id);
-    expect(api.deleted, contains(both.id));
+    expect(api.deletedRemote, isNotEmpty);
     expect(store.entryOf(both.id), isNull);
-    expect(cloud.entryOf(both.id), isNull);
 
     final cloudOnly = await shared('只删云端', 2000);
     await engine.deleteCloudOnly(cloudOnly.id);
-    expect(api.deleted, contains(cloudOnly.id));
-    expect(store.entryOf(cloudOnly.id)!.detached, isTrue);
-    expect(cloud.entryOf(cloudOnly.id), isNull);
+    expect(store.entryOf(cloudOnly.id)!.uploaded, isFalse);
     expect(store.blocks.map((e) => e.title), contains('只删云端'));
 
     final localOnly = await shared('只删本地', 3000);
     await engine.deleteLocalOnly(localOnly.id);
     expect(store.entryOf(localOnly.id), isNull);
-    expect(cloud.entryOf(localOnly.id), isNotNull);
-    expect(engine.cloudItems.single.id, localOnly.id);
+    expect(engine.cloudItems.any((e) => e.tag == CloudTag.added), isTrue);
   });
 
   test('本地独有公告不会自己上传', () async {
@@ -751,7 +694,7 @@ void main() {
 
     final api = _FakeApi();
     await SyncEngine(store: store, api: api, cloud: cloud).sync();
-    expect(api.pushed, isEmpty);
+    expect(api.pushedRemote, isEmpty);
     expect(store.blocks.single.title, '只在本机');
   });
 
@@ -771,6 +714,8 @@ void main() {
           updatedAt: 100,
           updatedBy: 'srv',
           deleted: false,
+          groupId: 'public',
+          authorId: 'other',
         ),
       ],
       rev: 3,

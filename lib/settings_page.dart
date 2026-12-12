@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import 'about_page.dart';
+import 'account.dart';
 import 'api.dart';
 import 'app_dialog.dart';
 import 'board_store.dart';
@@ -13,23 +14,27 @@ import 'display_settings.dart';
 import 'export_txt.dart';
 import 'model.dart';
 import 'native.dart';
+import 'onboarding_page.dart';
 import 'popup_settings.dart';
 import 'reminder.dart';
 import 'theme.dart';
 import 'ui.dart';
 
-// 设置页：显示 / 默认行为 / 权限 / 数据 / 关于
+// 设置页：显示 / 默认行为（登录后）/ 权限 / 数据 / 关于。
+// showJoinEntry 时（离线点标题进来）顶部多一行“成为262的一员”。
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
     required this.api,
     required this.currentVersion,
     required this.onCheckUpdate,
+    this.showJoinEntry = false,
   });
 
   final Api api;
   final String currentVersion;
   final Future<void> Function() onCheckUpdate;
+  final bool showJoinEntry;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -47,25 +52,39 @@ class _SectionDivider extends StatelessWidget {
   }
 }
 
-class _SettingsPageState extends State<SettingsPage> {
+class _SettingsPageState extends State<SettingsPage>
+    with WidgetsBindingObserver {
   bool _busy = false;
   bool? _calendarOn;
+
+  bool get _online => accountStore.online;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     bodyDisplayController.addListener(_refresh);
     defaultActions.addListener(_refresh);
     reminderStore.addListener(_refresh);
+    accountStore.addListener(_refresh);
     _loadCalendarPermission();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     bodyDisplayController.removeListener(_refresh);
     defaultActions.removeListener(_refresh);
     reminderStore.removeListener(_refresh);
+    accountStore.removeListener(_refresh);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _loadCalendarPermission();
+    }
   }
 
   void _refresh() {
@@ -78,35 +97,16 @@ class _SettingsPageState extends State<SettingsPage> {
     if (mounted) setState(() => _calendarOn = granted);
   }
 
+  // 权限行：“去开启”统一跳系统设置，不再重新弹权限申请。
   Future<void> _openCalendar() async {
-    if (_calendarOn == true) {
-      await Native.openCalendarSettings();
-      return;
-    }
-    // 开过又被关掉：点“重新开启”再弹一次系统权限申请
-    if (reminderStore.calendarEverGranted) {
-      final r = await Native.requestCalendarPermission();
-      if (!mounted) return;
-      if (r == 'granted') {
-        await reminderStore.markCalendarGranted();
-        reminderStore.refresh();
-        await _loadCalendarPermission();
-      } else {
-        _snack('日历权限仍未开启');
-      }
-      return;
-    }
-    final result = await Native.requestCalendarPermission();
-    if (!mounted) return;
-    if (result == 'granted') {
-      await reminderStore.markCalendarGranted();
-      reminderStore.refresh();
-      await _loadCalendarPermission();
-      return;
-    }
     await Native.openCalendarSettings();
-    if (!mounted) return;
-    await _loadCalendarPermission();
+  }
+
+  Future<void> _onJoin() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const OnboardingPage(canCancel: true)),
+    );
+    if (mounted) setState(() {});
   }
 
   Future<void> _pickTheme() async {
@@ -285,8 +285,6 @@ class _SettingsPageState extends State<SettingsPage> {
     await defaultActions.setOverwrite(target);
   }
 
-  // ---------- 操作：日历提醒 ----------
-
   Future<void> _openAbout() async {
     await Navigator.of(context).push(
       MaterialPageRoute(
@@ -402,7 +400,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ? '…'
         : _calendarOn!
         ? '已开启'
-        : (reminderStore.calendarEverGranted ? '日历权限被关闭' : '未开启');
+        : '去开启';
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
       body: Column(
@@ -412,6 +410,15 @@ class _SettingsPageState extends State<SettingsPage> {
             child: ListView(
               padding: const EdgeInsets.only(bottom: 24),
               children: [
+                if (widget.showJoinEntry)
+                  ListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: AppSpace.gutter,
+                    ),
+                    title: const Text('成为262的一员'),
+                    trailing: const Icon(Icons.chevron_right, size: 18),
+                    onTap: _onJoin,
+                  ),
                 const SectionHeader('显示'),
                 _valueTile(
                   '正文显示',
@@ -423,19 +430,30 @@ class _SettingsPageState extends State<SettingsPage> {
                   ThemeController.label(themeController.value),
                   _pickTheme,
                 ),
+                if (_online)
+                  SwitchListTile(
+                    title: const Text('接收普通弹窗'),
+                    value: popupSettings.showNormal,
+                    onChanged: (v) async {
+                      await popupSettings.setShowNormal(v);
+                      if (mounted) setState(() {});
+                    },
+                  ),
                 const _SectionDivider(),
-                const SectionHeader('默认行为'),
-                _valueTile(
-                  '删除操作',
-                  defaultActions.deleteLabel,
-                  _pickDeleteAction,
-                ),
-                _valueTile(
-                  '覆盖操作',
-                  defaultActions.overwriteLabel,
-                  _pickOverwriteAction,
-                ),
-                const _SectionDivider(),
+                if (_online) ...[
+                  const SectionHeader('默认行为'),
+                  _valueTile(
+                    '删除操作',
+                    defaultActions.deleteLabel,
+                    _pickDeleteAction,
+                  ),
+                  _valueTile(
+                    '覆盖操作',
+                    defaultActions.overwriteLabel,
+                    _pickOverwriteAction,
+                  ),
+                  const _SectionDivider(),
+                ],
                 const SectionHeader('权限'),
                 _valueTile('日历提醒', calendarText, _openCalendar),
                 const _SectionDivider(),
@@ -449,16 +467,6 @@ class _SettingsPageState extends State<SettingsPage> {
                   '导出公告',
                   Icons.chevron_right,
                   _busy ? null : _export,
-                ),
-                const _SectionDivider(),
-                const SectionHeader('弹窗'),
-                SwitchListTile(
-                  title: const Text('普通弹窗'),
-                  value: popupSettings.showNormal,
-                  onChanged: (v) async {
-                    await popupSettings.setShowNormal(v);
-                    if (mounted) setState(() {});
-                  },
                 ),
                 const _SectionDivider(),
                 _actionTile('关于', Icons.chevron_right, _openAbout),

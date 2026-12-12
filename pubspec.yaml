@@ -1,7 +1,7 @@
-﻿name: haowai
+name: haowai
 description: "号外 · 寝室公告"
 publish_to: 'none'
-version: 2.0.0+29
+version: 2.0.1+30
 
 environment:
   sdk: ^3.14.0

@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
+import 'account.dart';
 import 'api.dart';
 import 'changelog.dart';
+import 'links.dart';
 import 'theme.dart';
 
-// 设置 - 关于
+// 设置 - 关于。未登录时不提供检查更新，也不显示 GitHub 仓库。
 class AboutPage extends StatefulWidget {
   const AboutPage({
     super.key,
@@ -24,6 +26,24 @@ class AboutPage extends StatefulWidget {
 class _AboutPageState extends State<AboutPage> {
   bool _checking = false;
 
+  static const _repoUrl = 'https://github.com/yyn1234567/haowai';
+
+  @override
+  void initState() {
+    super.initState();
+    accountStore.addListener(_refresh);
+  }
+
+  @override
+  void dispose() {
+    accountStore.removeListener(_refresh);
+    super.dispose();
+  }
+
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
   Future<void> _check() async {
     if (_checking) return;
     setState(() => _checking = true);
@@ -42,9 +62,14 @@ class _AboutPageState extends State<AboutPage> {
     );
   }
 
+  void _openRepo() {
+    openLink(context, _repoUrl);
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
+    final online = accountStore.online;
     return Scaffold(
       appBar: AppBar(title: const Text('关于')),
       body: ListView(
@@ -81,24 +106,32 @@ class _AboutPageState extends State<AboutPage> {
             ),
           ),
           const SizedBox(height: 28),
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-            title: const Text('检查更新'),
-            trailing: _checking
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.chevron_right, size: 18),
-            onTap: _checking ? null : _check,
-          ),
+          if (online)
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+              title: const Text('检查更新'),
+              trailing: _checking
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.chevron_right, size: 18),
+              onTap: _checking ? null : _check,
+            ),
           ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 20),
             title: const Text('更新日志'),
             trailing: const Icon(Icons.chevron_right, size: 18),
             onTap: _openChangelog,
           ),
+          if (online)
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+              title: const Text('打开github仓库'),
+              trailing: const Icon(Icons.chevron_right, size: 18),
+              onTap: _openRepo,
+            ),
         ],
       ),
     );

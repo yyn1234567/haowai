@@ -39,7 +39,6 @@ Future<void> _pump(
   Block block, {
   bool completed = false,
   bool readOnly = false,
-  Future<void> Function()? onDelete,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -50,7 +49,6 @@ Future<void> _pump(
         nowSec: DateTime(2026, 12, 2, 15).millisecondsSinceEpoch ~/ 1000,
         completed: completed,
         readOnly: readOnly,
-        onDelete: onDelete,
       ),
     ),
   );
@@ -266,28 +264,32 @@ void main() {
     await _pump(tester, _block(), readOnly: true);
     expect(find.byTooltip('置顶'), findsNothing);
     expect(find.text('提醒'), findsNothing);
-    expect(find.text('接收'), findsOneWidget);
-    expect(find.byTooltip('从云端删除'), findsNothing);
+    expect(find.text('接收'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('云端预览右上角可以直接删云端', (tester) async {
-    var deleted = false;
-    await _pump(
-      tester,
-      _block(),
-      readOnly: true,
-      onDelete: () async => deleted = true,
+  testWidgets('只读预览底部操作按钮可点击', (tester) async {
+    var received = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: lightTheme,
+        home: PreviewPage(
+          api: Api('http://127.0.0.1:1'),
+          block: _block(),
+          nowSec: DateTime(2026, 12, 2, 15).millisecondsSinceEpoch ~/ 1000,
+          readOnly: true,
+          actions: [
+            PreviewAction(
+              label: '接收',
+              onPressed: () async => received = true,
+            ),
+          ],
+        ),
+      ),
     );
-    expect(find.byTooltip('从云端删除'), findsOneWidget);
-    await tester.tap(find.byTooltip('从云端删除'));
+    await tester.tap(find.text('接收'));
     await tester.pumpAndSettle();
-    // 先确认，再删。
-    expect(deleted, isFalse);
-    expect(find.text('从云端删除？'), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilledButton, '删除'));
-    await tester.pumpAndSettle();
-    expect(deleted, isTrue);
+    expect(received, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

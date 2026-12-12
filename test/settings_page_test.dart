@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:haowai/account.dart';
 import 'package:haowai/api.dart';
 import 'package:haowai/default_actions.dart';
 import 'package:haowai/settings_page.dart';
@@ -24,8 +26,29 @@ Future<void> _pump(WidgetTester tester, {double width = 360}) async {
 }
 
 void main() {
-  setUp(() {
+  setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('haowai/native'), (
+          call,
+        ) async {
+          if (call.method == 'calendarPermission') return false;
+          return null;
+        });
+    await accountStore.signIn(
+      const Account(
+        memberId: 'yyn',
+        username: '测试',
+        initials: 'yyn',
+        token: 'test-token',
+      ),
+    );
+  });
+
+  tearDown(() async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('haowai/native'), null);
+    await accountStore.clear();
   });
 
   testWidgets('设置页分成显示、默认行为、权限、数据和关于', (tester) async {
@@ -39,6 +62,7 @@ void main() {
     expect(find.text('关于'), findsWidgets);
     expect(find.text('正文显示'), findsOneWidget);
     expect(find.text('深色模式'), findsOneWidget);
+    expect(find.text('接收普通弹窗'), findsOneWidget);
     expect(find.text('删除操作'), findsOneWidget);
     expect(find.text('覆盖操作'), findsOneWidget);
     expect(find.text('每次询问'), findsWidgets);
@@ -100,6 +124,17 @@ void main() {
     expect(find.text('导入公告'), findsOneWidget);
     expect(find.text('导出公告'), findsOneWidget);
     expect(find.text('日历提醒'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('离线设置不显示默认行为，日历权限显示去开启', (tester) async {
+    await accountStore.enterOffline();
+    await _pump(tester);
+    await tester.pumpAndSettle();
+    expect(find.text('默认行为'), findsNothing);
+    expect(find.text('删除操作'), findsNothing);
+    expect(find.text('接收普通弹窗'), findsNothing);
+    expect(find.text('去开启'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

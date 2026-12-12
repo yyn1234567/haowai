@@ -7,6 +7,7 @@ class ChangelogEntry {
 }
 
 const appChangelog = <ChangelogEntry>[
+  ChangelogEntry('2.0.0', '加入班级列表，添加群组管理'),
   ChangelogEntry('1.9.3', '优化数据去重逻辑\n清理死代码\n移端口防apk泄露'),
   ChangelogEntry('1.9.2', '修复了已知的bug\n优化数据同步逻辑'),
   ChangelogEntry('1.9.1', '补充同步状态\n移除多余的说明文案\n允许为删除、编辑操作设定默认值'),

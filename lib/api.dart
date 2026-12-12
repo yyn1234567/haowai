@@ -222,10 +222,10 @@ class Api {
 
   // ---------- 登录 / 群组 ----------
 
-  // 首次登录：名单首字母 + 用户名；返回 token 和群组列表
+  // 登录：真实姓名认人，昵称只是显示名；返回 token 和群组列表
   Future<Map<String, dynamic>> session({
-    required String initials,
-    required String username,
+    required String name,
+    required String nickname,
     required String device,
   }) async {
     final r = await _send(
@@ -233,8 +233,8 @@ class Api {
         _u('/api/session'),
         headers: _headers(json: true),
         body: jsonEncode({
-          'initials': initials,
-          'username': username,
+          'name': name,
+          'nickname': nickname,
           'device': device,
         }),
       ),
@@ -401,26 +401,25 @@ class Api {
     );
   }
 
-  // 按 id 写入某个群；baseVersion 是本地已知的服务端版本，0 表示还没上传过
+  // 按服务端 id 写入某个群；baseVersion 是这个群里的已知版本，0 表示新行
   Future<PutOutcome> putBlock(
     Block block, {
+    required String remoteId,
     required String groupId,
     required int baseVersion,
     required int updatedAt,
     required String updatedBy,
-    bool allowOthers = true,
   }) async {
     final body = <String, dynamic>{
       ...block.toJson(),
       'group_id': groupId,
-      'allow_others': allowOthers,
       'base_version': baseVersion,
       'updated_at': updatedAt,
       'updated_by': updatedBy,
     };
     final r = await _send(
       () => _client.put(
-        _u('/api/blocks/${block.id}'),
+        _u('/api/blocks/$remoteId'),
         headers: _headers(json: true),
         body: jsonEncode(body),
       ),

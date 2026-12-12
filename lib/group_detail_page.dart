@@ -7,7 +7,8 @@ import 'groups.dart';
 import 'theme.dart';
 import 'ui.dart';
 
-// 群组详情：识别码、成员数、是否接收公告、退出/解散
+// 群组详情：名字/人数/识别码/群主/屏蔽开关/解散退群/成员名单。
+// 公共群组只显示名字、人数和屏蔽开关。
 class GroupDetailPage extends StatefulWidget {
   const GroupDetailPage({super.key, required this.groupId});
 
@@ -87,24 +88,32 @@ class _GroupDetailPageState extends State<GroupDetailPage> {
     final colors = AppColors.of(context);
     final g = groupStore.groupOf(widget.groupId);
     return Scaffold(
-      appBar: AppBar(title: Text(g?.name ?? '群组')),
+      appBar: AppBar(),
       body: g == null
-          ? const Center(child: Text('群组不存在'))
+          ? Center(
+              child: Text(
+                '群组不存在',
+                style: TextStyle(fontSize: 15, color: colors.meta),
+              ),
+            )
           : ListView(
               padding: const EdgeInsets.only(bottom: 32),
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
                     AppSpace.gutter,
-                    AppSpace.l,
+                    AppSpace.s,
                     AppSpace.gutter,
                     AppSpace.l,
                   ),
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      Expanded(
+                      Flexible(
                         child: Text(
-                          g.name,
+                          g.isPublic ? '公共群组' : g.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 22,
                             fontWeight: FontWeight.w700,
@@ -112,27 +121,26 @@ class _GroupDetailPageState extends State<GroupDetailPage> {
                           ),
                         ),
                       ),
-                      if (g.isOwner)
+                      if (g.isOwner) ...[
+                        const SizedBox(width: 8),
                         Text(
                           '我创建的',
                           style: TextStyle(fontSize: 12, color: colors.meta),
                         ),
+                      ],
+                      const SizedBox(width: 10),
+                      Text(
+                        '${g.members} 人',
+                        style: TextStyle(fontSize: 13, color: colors.meta),
+                      ),
                     ],
                   ),
                 ),
-                const Divider(height: 1),
-                if (g.isPublic)
-                  ListTile(
-                    title: const Text('群组'),
-                    trailing: Text(
-                      '公共群组',
-                      style: TextStyle(color: colors.meta),
-                    ),
-                  )
-                else if (g.isOwner)
-                  ListTile(
-                    title: const Text('识别码'),
-                    trailing: Text(
+                if (!g.isPublic && g.isOwner)
+                  _line(
+                    context,
+                    '识别码',
+                    Text(
                       g.code,
                       style: TextStyle(
                         fontSize: 16,
@@ -142,38 +150,85 @@ class _GroupDetailPageState extends State<GroupDetailPage> {
                       ),
                     ),
                   ),
-                ListTile(
-                  title: const Text('成员'),
-                  trailing: Text(
-                    '${g.members} 人',
-                    style: TextStyle(color: colors.meta),
-                  ),
-                ),
-                if (!g.isPublic)
-                  ListTile(
-                    title: const Text('群主'),
-                    trailing: Text(
+                if (!g.isPublic && !g.isOwner)
+                  _line(
+                    context,
+                    '群主',
+                    Text(
                       g.creator.isEmpty ? '—' : g.creator,
-                      style: TextStyle(color: colors.meta),
+                      style: TextStyle(fontSize: 15, color: colors.body),
                     ),
                   ),
                 SwitchListTile(
-                  title: const Text('接收公告'),
-                  value: g.visible,
-                  onChanged: (v) => _setVisible(g, v),
+                  title: const Text('屏蔽'),
+                  value: !g.visible,
+                  onChanged: (blocked) => _setVisible(g, !blocked),
                 ),
-                if (!g.isPublic) ...[
-                  const Divider(height: 1),
-                  ListTile(
-                    title: Text(
-                      g.isOwner ? '解散群组' : '退出群组',
-                      style: TextStyle(color: colors.danger),
+                if (!g.isPublic)
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: AppSpace.gutter),
+                      child: TextButton(
+                        onPressed: _busy ? null : () => _leaveOrDissolve(g),
+                        style: TextButton.styleFrom(
+                          foregroundColor: colors.danger,
+                        ),
+                        child: _busy
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : Text(g.isOwner ? '解散群组' : '退出群组'),
+                      ),
                     ),
-                    onTap: _busy ? null : () => _leaveOrDissolve(g),
+                  ),
+                if (!g.isPublic) ...[
+                  const SizedBox(height: AppSpace.m),
+                  const SectionHeader('成员'),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpace.gutter,
+                      0,
+                      AppSpace.gutter,
+                      0,
+                    ),
+                    child: Text(
+                      g.memberNames.isEmpty ? '—' : g.memberNames.join('，'),
+                      style: TextStyle(
+                        fontSize: 15,
+                        height: 1.7,
+                        color: colors.body,
+                      ),
+                    ),
                   ),
                 ],
               ],
             ),
+    );
+  }
+
+  Widget _line(BuildContext context, String label, Widget value) {
+    final colors = AppColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpace.gutter,
+        vertical: 10,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(fontSize: 15, color: colors.body),
+            ),
+          ),
+          value,
+        ],
+      ),
     );
   }
 }

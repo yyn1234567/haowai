@@ -11,8 +11,10 @@ import 'package:haowai/groups.dart';
 import 'package:haowai/model.dart';
 import 'package:haowai/sync_engine.dart';
 
-class _ConflictApi extends Api {
-  _ConflictApi() : super('https://test.example');
+class _RetryApi extends Api {
+  _RetryApi() : super('https://test.example');
+
+  int calls = 0;
 
   @override
   Future<PullData> pull({
@@ -32,26 +34,48 @@ class _ConflictApi extends Api {
   @override
   Future<PutOutcome> putBlock(
     Block block, {
+    required String remoteId,
     required String groupId,
     required int baseVersion,
     required int updatedAt,
     required String updatedBy,
-    bool allowOthers = true,
   }) async {
-    return PutOutcome(
-      conflict: true,
-      item: RemoteBlock(
-        id: block.id,
-        block: Block(
-          id: block.id,
-          title: '云端改过',
-          body: '',
-          times: const [BlockTime(start: 1000)],
+    calls++;
+    if (calls == 1) {
+      return PutOutcome(
+        conflict: true,
+        item: RemoteBlock(
+          id: remoteId,
+          block: Block(
+            id: remoteId,
+            title: '云端改过',
+            body: '',
+            times: const [BlockTime(start: 2000)],
+          ),
+          version: baseVersion + 1,
+          updatedAt: updatedAt + 1,
+          updatedBy: 'other',
+          deleted: false,
+          groupId: groupId,
+          authorId: 'yyn',
+          author: '测试',
         ),
-        version: baseVersion + 1,
-        updatedAt: updatedAt + 1,
-        updatedBy: 'other',
+      );
+    }
+    final version = baseVersion + 1;
+    return PutOutcome(
+      conflict: false,
+      version: version,
+      item: RemoteBlock(
+        id: remoteId,
+        block: block,
+        version: version,
+        updatedAt: updatedAt,
+        updatedBy: updatedBy,
         deleted: false,
+        groupId: groupId,
+        authorId: 'yyn',
+        author: '测试',
       ),
     );
   }
@@ -88,7 +112,7 @@ void main() {
     groupStore.reset();
   });
 
-  test('推送冲突会报错，而不是当成已同步', () async {
+  test('推送冲突时用服务端版本号重推，成功后清掉 dirty', () async {
     final dir = await Directory.systemTemp.createTemp('haowai-sync-');
     addTearDown(() => dir.delete(recursive: true));
 
@@ -102,20 +126,44 @@ void main() {
       body: '',
       times: const [BlockTime(start: 1000)],
     );
-    store.markUploaded(block.id, 1);
-    await store.setGroup(block.id, 'public');
-    await store.update(
-      block.id,
-      title: '本机改',
+    await store.setBinding(block.id, 'public', 'r1', 0);
+    await store.markDirty(block.id);
+
+    final api = _RetryApi();
+    final engine = SyncEngine(store: store, api: api, cloud: cloud);
+    await engine.sync();
+
+    expect(engine.error, isNull);
+    expect(api.calls, 2);
+    expect(store.entryOf(block.id)!.dirty, isFalse);
+    expect(store.entryOf(block.id)!.versionFor('public'), 2);
+    expect(store.blocks.single.title, '本机');
+  });
+
+  test('别人发的公告本地不会再被推上去', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-sync-other-');
+    addTearDown(() => dir.delete(recursive: true));
+
+    final store = BoardStore(file: File('${dir.path}/board.json'));
+    await store.load();
+    final cloud = CloudStore(file: File('${dir.path}/cloud.json'));
+    await cloud.load();
+
+    final block = await store.create(
+      title: '收到的',
       body: '',
       times: const [BlockTime(start: 1000)],
     );
-    expect(store.entryOf(block.id)!.dirty, isTrue);
+    final entry = store.entryOf(block.id)!;
+    entry.authorId = 'other';
+    await store.setBinding(block.id, 'public', 'r1', 1);
+    await store.markDirty(block.id);
 
-    final engine = SyncEngine(store: store, api: _ConflictApi(), cloud: cloud);
+    final api = _RetryApi();
+    final engine = SyncEngine(store: store, api: api, cloud: cloud);
     await engine.sync();
 
-    expect(engine.error, contains('冲突'));
-    expect(store.entryOf(block.id)!.dirty, isTrue);
+    expect(api.calls, 0);
+    expect(store.entryOf(block.id)!.dirty, isFalse);
   });
 }

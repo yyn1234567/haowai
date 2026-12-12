@@ -357,12 +357,8 @@ class _EditPageState extends State<EditPage> {
 
     final id = widget.block?.id;
     final entry = id == null ? null : boardStore.entryOf(id);
-    final onBothSides =
-        id != null &&
-        entry != null &&
-        entry.uploaded &&
-        !entry.detached &&
-        syncEngine.isOnCloud(id);
+    final mine = entry == null || isOwnBlock(entry);
+    final onBothSides = id != null && mine && entry != null && entry.uploaded;
 
     // 已经在云端的那条：先问清这次修改落到哪边（设置里可设默认）
     final preset = defaultActions.overwriteAction;
@@ -443,11 +439,17 @@ class _EditPageState extends State<EditPage> {
 
       switch (target) {
         case 'sync':
-          final result = await syncEngine.pushEdit(id);
-          await _afterPush(result);
+          try {
+            await syncEngine.pushEdit(id);
+          } on ApiException catch (e) {
+            if (mounted) _snack('已保存到本机，云端同步失败：${e.message}');
+          }
         case 'cloud':
-          final result = await syncEngine.editCloudOnly(id, before!);
-          await _afterPush(result);
+          try {
+            await syncEngine.editCloudOnly(id, before!);
+          } on ApiException catch (e) {
+            if (mounted) _snack('云端同步失败：${e.message}');
+          }
         case 'local':
           await syncEngine.editLocalOnly(id);
       }
@@ -464,25 +466,11 @@ class _EditPageState extends State<EditPage> {
     }
   }
 
-  Future<void> _afterPush(UploadResult result) async {
-    if (!mounted) return;
-    if (result.status == UploadStatus.failed) {
-      _snack('已保存到本机，云端同步失败：${result.message}');
-      return;
-    }
-    if (result.status == UploadStatus.serverNewer) {
-      _snack('云端这条已被修改，请在云端页处理');
-    }
-  }
-
   Future<void> _delete() async {
     final block = widget.block!;
     final entry = boardStore.entryOf(block.id);
-    final onBothSides =
-        entry != null &&
-        entry.uploaded &&
-        !entry.detached &&
-        syncEngine.isOnCloud(block.id);
+    final mine = entry == null || isOwnBlock(entry);
+    final onBothSides = mine && entry != null && entry.uploaded;
 
     if (!onBothSides) {
       final ok = await showAppConfirm(
@@ -495,7 +483,11 @@ class _EditPageState extends State<EditPage> {
 
       setState(() => _saving = true);
       try {
-        await syncEngine.deleteLocalBlock(block.id);
+        if (mine) {
+          await syncEngine.deleteBlock(block.id);
+        } else {
+          await syncEngine.deleteLocalOnly(block.id);
+        }
         if (!mounted) return;
         Navigator.of(context).pop(true);
       } catch (e) {

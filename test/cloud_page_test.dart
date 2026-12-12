@@ -21,6 +21,9 @@ CloudEntry _live(Block block) => CloudEntry(
   updatedAt: 100,
   updatedBy: 'srv',
   deleted: false,
+  groupId: 'public',
+  authorId: 'other',
+  author: '别人',
 );
 
 CloudEntry _tombstone(String id) => CloudEntry(
@@ -30,12 +33,16 @@ CloudEntry _tombstone(String id) => CloudEntry(
   updatedAt: 200,
   updatedBy: 'srv',
   deleted: true,
+  groupId: 'public',
+  authorId: 'other',
 );
 
 Future<void> _pump(
   WidgetTester tester,
   List<CloudItem> items, {
   List<ConflictCopy> conflicts = const [],
+  Set<String> hiddenIds = const {},
+  VoidCallback? onOpenHidden,
 }) async {
   tester.view.physicalSize = const Size(360, 720);
   tester.view.devicePixelRatio = 1;
@@ -49,11 +56,8 @@ Future<void> _pump(
           nowSec: 9000,
           onRefresh: () async {},
           onOpen: (_) {},
-          onRemoveLocal: (_) async {},
-          onKeepLocal: (_) async {},
-          hiddenIds: const {},
-          onHide: (_) async {},
-          onUnhide: (_) async {},
+          onOpenHidden: onOpenHidden ?? () {},
+          hiddenIds: hiddenIds,
           groupNameOf: (_) => '',
           conflicts: conflicts,
           onClearConflicts: () async {},
@@ -64,7 +68,7 @@ Future<void> _pump(
 }
 
 void main() {
-  testWidgets('云端页展示新、改、冲突、已删除和冲突记录', (tester) async {
+  testWidgets('云端页展示新、改、冲突、删和冲突记录', (tester) async {
     final added = _live(_b('a1', '新增公告', 1000));
     final modified = _live(_b('b1', '改过的公告', 2000));
     final conflict = _live(_b('c1', '冲突公告', 3000));
@@ -103,14 +107,28 @@ void main() {
     expect(find.text('改过的公告'), findsOneWidget);
     expect(find.text('冲突公告'), findsOneWidget);
     expect(find.text('被删的公告'), findsOneWidget);
-    expect(find.text('待接收'), findsOneWidget);
-    expect(find.text('有更新'), findsOneWidget);
+    expect(find.text('新'), findsOneWidget);
+    expect(find.text('改'), findsOneWidget);
+    expect(find.text('删'), findsOneWidget);
     expect(find.text('冲突'), findsOneWidget);
-    expect(find.text('已删除'), findsOneWidget);
     expect(find.text('冲突记录'), findsOneWidget);
     expect(find.text('冲突副本'), findsOneWidget);
-    expect(find.text('保留本地'), findsOneWidget);
-    expect(find.text('删除本地'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('隐藏的公告不出现在云端页，隐按钮能进隐藏页', (tester) async {
+    var opened = false;
+    await _pump(
+      tester,
+      [CloudItem(tag: CloudTag.added, entry: _live(_b('a1', '藏起来的公告', 1000)))],
+      hiddenIds: const {'a1'},
+      onOpenHidden: () => opened = true,
+    );
+
+    expect(find.text('藏起来的公告'), findsNothing);
+    expect(find.text('云端没有新内容'), findsOneWidget);
+    await tester.tap(find.text('隐'));
+    expect(opened, isTrue);
     expect(tester.takeException(), isNull);
   });
 

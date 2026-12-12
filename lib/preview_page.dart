@@ -3,13 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'api.dart';
 import 'account.dart';
+import 'api.dart';
 import 'app_dialog.dart';
 import 'block_images.dart';
 import 'board_store.dart';
 import 'edit_page.dart';
-import 'groups.dart';
 import 'links.dart';
 import 'model.dart';
 import 'native.dart';
@@ -37,10 +36,8 @@ class PreviewPage extends StatefulWidget {
     this.completed = false,
     this.onToggleCompleted,
     this.readOnly = false,
-    this.actionLabel,
-    this.onAction,
     this.actions,
-    this.onDelete,
+    this.onOpenSyncScope,
   });
 
   final Api api;
@@ -53,12 +50,12 @@ class PreviewPage extends StatefulWidget {
   final bool completed;
   final Future<void> Function(bool completed)? onToggleCompleted;
 
-  // 只读预览：云端公告用，只展示内容 + 底部操作
+  // 只读预览：别人的公告、云端公告用，只展示内容 + 底部操作
   final bool readOnly;
-  final String? actionLabel;
-  final Future<void> Function()? onAction;
   final List<PreviewAction>? actions;
-  final Future<void> Function()? onDelete;
+
+  // 上云 / 修改同步范围
+  final Future<void> Function()? onOpenSyncScope;
 
   @override
   State<PreviewPage> createState() => _PreviewPageState();
@@ -67,12 +64,19 @@ class PreviewPage extends StatefulWidget {
 class _PreviewPageState extends State<PreviewPage> {
   bool _editing = false;
   bool _toggling = false;
-  bool _uploading = false;
   bool _actionBusy = false;
   late bool _completed;
 
   bool _pinned = false;
   late final int _openedAtMs;
+
+  StoredBlock? get _entry => boardStore.entryOf(widget.block.id);
+
+  // 自己发的（含本机新建）才能编辑、删除、调整同步
+  bool get _mine {
+    final entry = _entry;
+    return entry == null || isOwnBlock(entry);
+  }
 
   @override
   void initState() {
@@ -81,11 +85,13 @@ class _PreviewPageState extends State<PreviewPage> {
     _pinned = reminderStore.isPinned(widget.block.id);
     _openedAtMs = DateTime.now().millisecondsSinceEpoch;
     reminderStore.addListener(_onReminderStoreChanged);
+    boardStore.addListener(_onStoreChanged);
   }
 
   @override
   void dispose() {
     reminderStore.removeListener(_onReminderStoreChanged);
+    boardStore.removeListener(_onStoreChanged);
     super.dispose();
   }
 
@@ -100,8 +106,12 @@ class _PreviewPageState extends State<PreviewPage> {
     });
   }
 
+  void _onStoreChanged() {
+    if (mounted) setState(() {});
+  }
+
   Future<void> _edit() async {
-    if (_editing) return;
+    if (_editing || !_mine) return;
     setState(() => _editing = true);
     final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
@@ -128,6 +138,25 @@ class _PreviewPageState extends State<PreviewPage> {
     }
   }
 
+  // 别人的公告只能删本地这一份
+  Future<void> _deleteLocal() async {
+    final ok = await showAppConfirm(
+      context,
+      title: '删除这条公告？',
+      message: '只删除本机这份，不会影响其他人看到的公告',
+      confirmLabel: '删除',
+      destructive: true,
+    );
+    if (!ok || !mounted) return;
+    try {
+      await syncEngine.deleteLocalOnly(widget.block.id);
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      _snack('删除失败：$e');
+    }
+  }
+
   // ---------- 置顶 / 提醒 ----------
 
   Future<void> _togglePin() async {
@@ -144,283 +173,6 @@ class _PreviewPageState extends State<PreviewPage> {
     if (next == null || !mounted) return;
     await reminderStore.setLeads(widget.block.id, time.start, next);
     if (next.isNotEmpty) await _ensureCalendar();
-  }
-
-  // ---------- 上传 / 权限 ----------
-
-  Future<void> _upload() async {
-    if (_uploading) return;
-    if (!accountStore.online) {
-      _snack('离线模式不能上传');
-      return;
-    }
-    final entry = boardStore.entryOf(widget.block.id);
-    if (entry == null) return;
-
-    // 已经上传过且没有改动：只调“允许同群成员修改/删除”
-    if (entry.uploaded && !entry.dirty) {
-      final allow = await _pickPermission(entry.allowOthers);
-      if (allow == null || !mounted || allow == entry.allowOthers) return;
-      setState(() => _uploading = true);
-      try {
-        await boardStore.setAllowOthers(widget.block.id, allow);
-        final result = await syncEngine.pushEdit(widget.block.id);
-        if (!mounted) return;
-        setState(() => _uploading = false);
-        _afterPermission(result);
-      } on ApiException catch (e) {
-        if (!mounted) return;
-        setState(() => _uploading = false);
-        _snack('保存失败：${e.message}');
-      } catch (e) {
-        if (!mounted) return;
-        setState(() => _uploading = false);
-        _snack('保存失败：$e');
-      }
-      return;
-    }
-
-    final picked = await _pickGroup(entry);
-    if (picked == null || !mounted) return;
-    setState(() => _uploading = true);
-    try {
-      final result = await syncEngine.upload(
-        widget.block.id,
-        groupId: picked.$1,
-        allowOthers: picked.$2,
-      );
-      if (!mounted) return;
-      setState(() => _uploading = false);
-      switch (result.status) {
-        case UploadStatus.uploaded:
-          setState(() {});
-          unawaited(HapticFeedback.lightImpact());
-          _snack('已上传');
-          return;
-        case UploadStatus.serverNewer:
-          await _resolveUploadConflict(result);
-          return;
-        case UploadStatus.failed:
-          _snack('上传失败：${result.message}');
-          return;
-      }
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _uploading = false);
-      _snack('上传失败：${e.message}');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _uploading = false);
-      _snack('上传失败：$e');
-    }
-  }
-
-  void _afterPermission(UploadResult result) {
-    switch (result.status) {
-      case UploadStatus.uploaded:
-        setState(() {});
-        _snack('已保存');
-      case UploadStatus.serverNewer:
-        _snack('云端又更新了，请重新处理');
-      case UploadStatus.failed:
-        _snack('保存失败：${result.message}');
-    }
-  }
-
-  Future<bool?> _pickPermission(bool allow) {
-    var value = allow;
-    return showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: const Text('公告权限'),
-          content: SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('允许同群成员修改/删除'),
-            value: value,
-            onChanged: (v) => setLocal(() => value = v),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, value),
-              child: const Text('保存'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // 选一个群上传；已上传的公告群锁定，不能再换群
-  Future<(String, bool)?> _pickGroup(StoredBlock entry) async {
-    final groups = groupStore.groups;
-    if (groups.isEmpty) {
-      _snack('还没有加入群组');
-      return null;
-    }
-    final bound = entry.uploaded ? entry.groupId : '';
-    var selected = groups.any((g) => g.id == bound)
-        ? bound
-        : groups.any((g) => g.id == entry.groupId)
-        ? entry.groupId
-        : groups.any((g) => g.isPublic)
-        ? groups.firstWhere((g) => g.isPublic).id
-        : groups.first.id;
-    var allow = entry.allowOthers;
-    return showDialog<(String, bool)>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: const Text('上传到群组'),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: ListView(
-              shrinkWrap: true,
-              children: [
-                for (final g in groups)
-                  RadioListTile<String>(
-                    dense: true,
-                    value: g.id,
-                    groupValue: selected,
-                    onChanged: bound.isNotEmpty && g.id != bound
-                        ? null
-                        : (v) {
-                            if (v != null) setDlg(() => selected = v);
-                          },
-                    title: Text(g.name),
-                  ),
-                const SizedBox(height: 4),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: const Text('允许同群成员修改/删除'),
-                  value: allow,
-                  onChanged: (v) => setDlg(() => allow = v),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, (selected, allow)),
-              child: const Text('上传'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // 服务器已有同 id 的不同内容：默认取消，用户明确选择后才动数据
-  Future<void> _resolveUploadConflict(UploadResult result) async {
-    var current = result;
-    while (current.status == UploadStatus.serverNewer && mounted) {
-      final server = current.server;
-      if (server == null) return;
-      final choice = await showAppChoiceDialog<String>(
-        context: context,
-        title: '服务器上已有这条公告',
-        choices: const [
-          AppChoice(
-            value: 'server',
-            label: '使用服务器版本',
-            icon: Icons.cloud_download_outlined,
-          ),
-          AppChoice(
-            value: 'local',
-            label: '保留本地并覆盖',
-            icon: Icons.cloud_upload_outlined,
-          ),
-        ],
-      );
-      if (choice == null || !mounted) return;
-      if (choice == 'server') {
-        await syncEngine.useServerVersion(widget.block.id, server);
-        if (!mounted) return;
-        _snack('已使用服务器版本');
-        Navigator.of(context).pop(true);
-        return;
-      }
-      current = await syncEngine.keepLocalUpload(widget.block.id, server);
-      if (!mounted) return;
-      if (current.status == UploadStatus.uploaded) {
-        setState(() {});
-        _snack('已上传');
-        return;
-      }
-      if (current.status == UploadStatus.failed) {
-        _snack('上传失败：${current.message}');
-        return;
-      }
-    }
-  }
-
-  Future<void> _runAction() async {
-    final action = widget.onAction;
-    if (action == null || _actionBusy) return;
-    setState(() => _actionBusy = true);
-    try {
-      await action();
-      if (!mounted) return;
-      Navigator.of(context).pop(true);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _actionBusy = false);
-      _snack('操作失败：$e');
-    }
-  }
-
-  // 云端预览右上角的删除：直接从云端删掉这条
-  Future<void> _deleteFromCloud() async {
-    final onDelete = widget.onDelete;
-    if (onDelete == null || _actionBusy) return;
-    final ok = await showAppConfirm(
-      context,
-      title: '从云端删除？',
-      message: '其他设备也将看不到此公告',
-      confirmLabel: '删除',
-      destructive: true,
-    );
-    if (!ok || !mounted) return;
-    setState(() => _actionBusy = true);
-    try {
-      await onDelete();
-      if (!mounted) return;
-      Navigator.of(context).pop(true);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _actionBusy = false);
-      _snack('删除失败：$e');
-    }
-  }
-
-  Future<void> _runCustom(PreviewAction action) async {
-    if (_actionBusy) return;
-    setState(() => _actionBusy = true);
-    try {
-      await action.onPressed();
-      if (!mounted) return;
-      Navigator.of(context).pop(true);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _actionBusy = false);
-      _snack('操作失败：$e');
-    }
-  }
-
-  void _snack(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(msg)));
   }
 
   Future<void> _ensureCalendar() async {
@@ -449,45 +201,38 @@ class _PreviewPageState extends State<PreviewPage> {
         SnackBar(
           content: const Text('日历权限被关闭'),
           action: SnackBarAction(
-            label: '重新开启',
-            onPressed: () async {
-              final r = await Native.requestCalendarPermission();
-              if (r == 'granted') {
-                await reminderStore.markCalendarGranted();
-                reminderStore.refresh();
-              }
-            },
+            label: '前往开启',
+            onPressed: () => Native.openCalendarSettings(),
           ),
         ),
       );
   }
 
+  Future<void> _runCustom(PreviewAction action) async {
+    if (_actionBusy) return;
+    setState(() => _actionBusy = true);
+    try {
+      await action.onPressed();
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _actionBusy = false);
+      _snack('操作失败：$e');
+    }
+  }
+
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg)));
+  }
+
   Widget _readOnlyBar(AppColors colors) {
     final actions = widget.actions;
     if (actions == null || actions.isEmpty) {
-      return FilledButton(
-        onPressed: _actionBusy ? null : _runAction,
-        style: FilledButton.styleFrom(
-          backgroundColor: colors.primaryButton,
-          foregroundColor: colors.primaryButtonFg,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-        child: _actionBusy
-            ? SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: colors.primaryButtonFg,
-                ),
-              )
-            : Text(
-                widget.actionLabel ?? '接收',
-                style: const TextStyle(fontSize: 16),
-              ),
-      );
+      return const SizedBox.shrink();
     }
 
     Widget button(PreviewAction action, bool primary) {
@@ -547,28 +292,24 @@ class _PreviewPageState extends State<PreviewPage> {
     final colors = AppColors.of(context);
     final block = widget.block;
     final nowSec = _nowSec;
+    final entry = _entry;
+    final online = accountStore.online;
+    final canSync =
+        !widget.readOnly && _mine && online && widget.onOpenSyncScope != null;
+    final synced = entry != null && entry.uploaded;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('预览公告'),
         actions: [
-          if (widget.readOnly && widget.onDelete != null)
+          if (canSync)
             IconButton(
-              tooltip: '从云端删除',
-              onPressed: _actionBusy ? null : _deleteFromCloud,
-              icon: Icon(Icons.delete_outline, size: 21, color: colors.danger),
-            ),
-          if (!widget.readOnly)
-            IconButton(
-              tooltip: '同步 / 提交',
-              onPressed: _uploading ? null : _upload,
-              icon: _uploading
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.cloud_upload_outlined, size: 21),
+              tooltip: synced ? '修改同步范围' : '同步公告',
+              onPressed: () => widget.onOpenSyncScope?.call(),
+              icon: Icon(
+                synced ? Icons.settings_outlined : Icons.cloud_upload_outlined,
+                size: 21,
+              ),
             ),
           if (!widget.readOnly)
             IconButton(
@@ -627,6 +368,13 @@ class _PreviewPageState extends State<PreviewPage> {
                 ],
               ],
             ),
+            if (!_mine && !widget.readOnly) ...[
+              const SizedBox(height: 8),
+              Text(
+                '其他人发布的公告，本机只读',
+                style: TextStyle(fontSize: 12, color: colors.meta),
+              ),
+            ],
             if (block.body.isNotEmpty) ...[
               const SizedBox(height: 20),
               SelectionArea(
@@ -668,7 +416,7 @@ class _PreviewPageState extends State<PreviewPage> {
               openedAtMs: _openedAtMs,
               reminders: reminderStore.remindersOf(block.id),
               pinned: _pinned,
-              readOnly: widget.readOnly,
+              readOnly: widget.readOnly || !_mine,
               onRemind: _openReminder,
             ),
           ],
@@ -717,26 +465,44 @@ class _PreviewPageState extends State<PreviewPage> {
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: FilledButton(
-                        onPressed: _editing ? null : _edit,
-                        style: FilledButton.styleFrom(
-                          backgroundColor: colors.primaryButton,
-                          foregroundColor: colors.primaryButtonFg,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        child: _editing
-                            ? SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: colors.primaryButtonFg,
+                      child: _mine
+                          ? FilledButton(
+                              onPressed: _editing ? null : _edit,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: colors.primaryButton,
+                                foregroundColor: colors.primaryButtonFg,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
                                 ),
-                              )
-                            : const Text('编辑', style: TextStyle(fontSize: 16)),
-                      ),
+                              ),
+                              child: _editing
+                                  ? SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: colors.primaryButtonFg,
+                                      ),
+                                    )
+                                  : const Text(
+                                      '编辑',
+                                      style: TextStyle(fontSize: 16),
+                                    ),
+                            )
+                          : OutlinedButton(
+                              onPressed: _actionBusy ? null : _deleteLocal,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: colors.danger,
+                                side: BorderSide(color: colors.divider),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              child: const Text(
+                                '删除本地',
+                                style: TextStyle(fontSize: 16),
+                              ),
+                            ),
                     ),
                   ],
                 ),

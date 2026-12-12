@@ -44,7 +44,7 @@ class Account {
 class AccountStore extends ChangeNotifier {
   static const _accountKey = 'account_v2';
   static const _offlineKey = 'offline_v2';
-  static const _guideKey = 'profile_guide_v3';
+  static const _guideKey = 'profile_guide_v4';
 
   Account? _account;
   bool _offline = false;

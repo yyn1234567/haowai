@@ -55,67 +55,126 @@ class ConflictCopy {
   );
 }
 
-// 本地一条公告 + 同步元数据
+// 一条公告在某个群里的云端副本：群 id -> 服务端行 id / 版本
+class BlockBinding {
+  const BlockBinding({
+    required this.groupId,
+    required this.remoteId,
+    required this.version,
+  });
+
+  final String groupId;
+  final String remoteId;
+  final int version;
+}
+
+// 本地一条公告 + 同步元数据。
+//
+// 2.0.1 起一条公告可以同时同步到多个群：syncIds 保存每个群对应的服务端行 id，
+// syncVersions 保存每个群最后一次对齐的版本。本地新公告两个表都是空的。
 class StoredBlock {
   StoredBlock({
     required this.block,
-    this.version = 0,
-    this.uploaded = false,
+    Map<String, String>? syncIds,
+    Map<String, int>? syncVersions,
     this.dirty = false,
     this.updatedAt = 0,
     this.updatedBy = '',
     this.deleted = false,
-    this.detached = false,
-    this.groupId = '',
     this.authorId = '',
-    this.allowOthers = true,
-  });
+  }) : syncIds = syncIds ?? <String, String>{},
+       syncVersions = syncVersions ?? <String, int>{};
 
   Block block;
-  int version;
-  bool uploaded;
+
+  // 群 id -> 服务端公告 id
+  final Map<String, String> syncIds;
+
+  // 群 id -> 服务端版本号
+  final Map<String, int> syncVersions;
+
+  // 内容有改动还没推上去
   bool dirty;
+
   int updatedAt;
   String updatedBy;
   bool deleted;
-  bool detached;
 
-  // 双向同步的那个群；空表示只在本机
-  String groupId;
-
-  // 发布者成员 id；空表示旧数据或本机新建
+  // 发布者成员 id；空表示本机新建（自己）
   String authorId;
 
-  // 允许同群成员修改/删除，默认开
-  bool allowOthers;
+  bool get uploaded => syncIds.isNotEmpty;
+
+  Set<String> get groups => syncIds.keys.toSet();
+
+  int versionFor(String groupId) => syncVersions[groupId] ?? 0;
+
+  String? remoteIdFor(String groupId) => syncIds[groupId];
+
+  List<BlockBinding> get bindings => [
+    for (final e in syncIds.entries)
+      BlockBinding(
+        groupId: e.key,
+        remoteId: e.value,
+        version: versionFor(e.key),
+      ),
+  ];
 
   Map<String, dynamic> toJson() => {
     ...block.toJson(),
-    'version': version,
-    'uploaded': uploaded,
+    'sync_ids': syncIds,
+    'sync_versions': syncVersions,
     'dirty': dirty,
     'updatedAt': updatedAt,
     'updatedBy': updatedBy,
     'deleted': deleted,
-    'detached': detached,
-    'groupId': groupId,
     'authorId': authorId,
-    'allowOthers': allowOthers,
   };
 
-  factory StoredBlock.fromJson(Map<String, dynamic> j) => StoredBlock(
-    block: Block.fromJson(j),
-    version: (j['version'] as num?)?.toInt() ?? 0,
-    uploaded: (j['uploaded'] as bool?) ?? false,
-    dirty: (j['dirty'] as bool?) ?? false,
-    updatedAt: (j['updatedAt'] as num?)?.toInt() ?? 0,
-    updatedBy: (j['updatedBy'] as String?) ?? '',
-    deleted: (j['deleted'] as bool?) ?? false,
-    detached: (j['detached'] as bool?) ?? false,
-    groupId: (j['groupId'] as String?) ?? '',
-    authorId: (j['authorId'] as String?) ?? '',
-    allowOthers: (j['allowOthers'] as bool?) ?? true,
-  );
+  factory StoredBlock.fromJson(Map<String, dynamic> j) {
+    final block = Block.fromJson(j);
+    final ids = <String, String>{};
+    final versions = <String, int>{};
+    final rawIds = j['sync_ids'];
+    if (rawIds is Map) {
+      rawIds.forEach((k, v) {
+        if (k is String && v is String && k.isNotEmpty && v.isNotEmpty) {
+          ids[k] = v;
+        }
+      });
+    }
+    final rawVersions = j['sync_versions'];
+    if (rawVersions is Map) {
+      rawVersions.forEach((k, v) {
+        if (k is String && k.isNotEmpty && v is num) {
+          versions[k] = v.toInt();
+        }
+      });
+    }
+    // 2.0.0 及更早：一条公告只属于一个群
+    if (ids.isEmpty) {
+      final oldUploaded = j['uploaded'] == true;
+      final oldGroup = (j['groupId'] as String?) ?? '';
+      final oldDetached = j['detached'] == true;
+      if (oldUploaded && oldGroup.isNotEmpty && !oldDetached) {
+        ids[oldGroup] = block.id;
+        versions[oldGroup] = (j['version'] as num?)?.toInt() ?? 0;
+      }
+    }
+    for (final k in ids.keys.toList()) {
+      versions.putIfAbsent(k, () => 0);
+    }
+    return StoredBlock(
+      block: block,
+      syncIds: ids,
+      syncVersions: versions,
+      dirty: (j['dirty'] as bool?) ?? false,
+      updatedAt: (j['updatedAt'] as num?)?.toInt() ?? 0,
+      updatedBy: (j['updatedBy'] as String?) ?? '',
+      deleted: (j['deleted'] as bool?) ?? false,
+      authorId: (j['authorId'] as String?) ?? '',
+    );
+  }
 }
 
 // 本地公告库：这是客户端唯一的事实源
@@ -124,9 +183,9 @@ class BoardStore extends ChangeNotifier {
 
   final File? _fileOverride;
 
-  static const _schema = 5;
+  static const _schema = 6;
 
-  // 旧版数据没有群，1.x 是 609 寝室的公告板，升级后全部归到 609 群。
+  // 2.0.0 把 1.x 的数据统一挂到 609 群；2.0.1 起没有绑定群的一律算本地公告。
   static const legacyGroupId = 'g609';
 
   // 1.5.x 的本地缓存键；现在只在新版本第一次成功加载后清掉，不再读取
@@ -198,9 +257,23 @@ class BoardStore extends ChangeNotifier {
   // 数据文件异常时进入只读，避免把可恢复的数据覆盖成空库
   bool get readOnly => _blockWrites;
 
+  // 内容有改动、且至少有一个云端副本的公告
   List<StoredBlock> get dirtyEntries => _entries.values
-      .where((e) => e.dirty && e.uploaded && !e.detached)
+      .where((e) => e.dirty && e.uploaded && !e.deleted)
       .toList(growable: false);
+
+  // 本地已删、云端还没删掉的公告（墓碑）
+  List<StoredBlock> get deletingEntries => _entries.values
+      .where((e) => e.deleted && e.uploaded && e.dirty)
+      .toList(growable: false);
+
+  // 找到某条服务端公告对应的本地公告（按群 + 服务端 id）
+  StoredBlock? entryForRemote(String remoteId, String groupId) {
+    for (final e in _entries.values) {
+      if (e.syncIds[groupId] == remoteId) return e;
+    }
+    return null;
+  }
 
   Future<void> load() async {
     if (_loaded) return;
@@ -387,36 +460,6 @@ class BoardStore extends ChangeNotifier {
         skipped++;
       }
     }
-    // 旧版“保留本地”的公告：服务端已经删掉的直接变成本机独有
-    if (schema < 3) {
-      for (final e in _entries.values) {
-        if (!e.detached) continue;
-        e.detached = false;
-        if (e.dirty) {
-          e.uploaded = true;
-          e.deleted = false;
-        } else {
-          e.uploaded = false;
-          e.dirty = false;
-        }
-      }
-    }
-    // 4 起“保留本地”不再靠后台推墓碑：本地独有的公告永远不会被推送
-    if (schema < 4) {
-      for (final e in _entries.values) {
-        if (!e.detached) continue;
-        e.uploaded = false;
-        e.dirty = false;
-        e.deleted = false;
-        e.version = 0;
-      }
-    }
-    // 5 起公告属于某个群；1.x 的数据全部归到 609 群
-    if (schema < 5) {
-      for (final e in _entries.values) {
-        if (e.groupId.isEmpty) e.groupId = legacyGroupId;
-      }
-    }
     _order = ((obj['order'] as List?) ?? const [])
         .whereType<String>()
         .where(_entries.containsKey)
@@ -596,9 +639,6 @@ class BoardStore extends ChangeNotifier {
     List<String> images = const [],
     String source = '',
     List<BlockLink> links = const [],
-    String groupId = '',
-    String authorId = '',
-    bool allowOthers = true,
   }) async {
     final block = _insert(
       title: title,
@@ -607,9 +647,6 @@ class BoardStore extends ChangeNotifier {
       images: images,
       source: source,
       links: links,
-      groupId: groupId,
-      authorId: authorId,
-      allowOthers: allowOthers,
     );
     notifyListeners();
     await _save();
@@ -644,9 +681,7 @@ class BoardStore extends ChangeNotifier {
     required List<String> images,
     required String source,
     required List<BlockLink> links,
-    String groupId = '',
     String authorId = '',
-    bool allowOthers = true,
   }) {
     final block = Block(
       id: _newId(),
@@ -661,9 +696,7 @@ class BoardStore extends ChangeNotifier {
       block: block,
       updatedAt: _nowMs(),
       updatedBy: _deviceId,
-      groupId: groupId,
       authorId: authorId,
-      allowOthers: allowOthers,
     );
     _insertByTime(block.id);
     return block;
@@ -706,7 +739,7 @@ class BoardStore extends ChangeNotifier {
     if (!e.uploaded) {
       _entries.remove(id);
     } else {
-      // 已上传的公告留一条本机墓碑，保证服务端那条也会删掉
+      // 已经同步过的公告留一条本机墓碑，保证每个群里的副本也会删掉
       e.deleted = true;
       e.dirty = true;
       e.updatedAt = _nowMs();
@@ -717,51 +750,83 @@ class BoardStore extends ChangeNotifier {
     await _save();
   }
 
-  // 本机这条变成本地独有：不再同步，云端那条也不再对应它
+  // 本机这条变成本地独有：不再同步，云端副本也不再对应它
   void markLocalOnly(String id) {
     final e = _entries[id];
     if (e == null) return;
-    e.detached = true;
-    e.uploaded = false;
+    e.syncIds.clear();
+    e.syncVersions.clear();
     e.dirty = false;
     e.deleted = false;
-    e.version = 0;
-    e.groupId = '';
   }
 
-  // 上传前把公告挂到某个群；本机已有的群不会被覆盖
-  Future<void> setGroup(
+  // 为某个群补一条绑定（先写状态，真正上传由同步引擎完成）
+  Future<void> setBinding(
     String id,
-    String groupId, {
-    String authorId = '',
-    bool? allowOthers,
-  }) async {
+    String groupId,
+    String remoteId,
+    int version,
+  ) async {
     final e = _entries[id];
-    if (e == null) return;
-    e.groupId = groupId;
-    if (authorId.isNotEmpty) e.authorId = authorId;
-    if (allowOthers != null) e.allowOthers = allowOthers;
+    if (e == null || groupId.isEmpty || remoteId.isEmpty) return;
+    e.syncIds[groupId] = remoteId;
+    e.syncVersions[groupId] = version;
     notifyListeners();
     await _save();
   }
 
-  Future<void> setAllowOthers(
-    String id,
-    bool allow, {
-    bool markDirty = true,
-  }) async {
+  Future<void> removeBinding(String id, String groupId) async {
     final e = _entries[id];
     if (e == null) return;
-    e.allowOthers = allow;
-    if (markDirty && e.uploaded) e.dirty = true;
-    e.updatedAt = _nowMs();
-    e.updatedBy = _deviceId;
+    e.syncIds.remove(groupId);
+    e.syncVersions.remove(groupId);
+    if (e.syncIds.isEmpty) e.dirty = false;
     notifyListeners();
     await _save();
   }
 
-  // 把一份内容另存为新的本地独有公告（“分开”时用），返回新公告
-  Block addLocalCopy(Block source) {
+  Future<void> setBindingVersion(
+    String id,
+    String groupId,
+    int version,
+  ) async {
+    final e = _entries[id];
+    if (e == null || !e.syncIds.containsKey(groupId)) return;
+    e.syncVersions[groupId] = version;
+    notifyListeners();
+    await _save();
+  }
+
+  // 清掉已经不在的群（解散/退出后）：这些群里的副本不再需要对齐
+  Future<void> pruneBindings(Set<String> validGroups) async {
+    var changed = false;
+    for (final e in _entries.values) {
+      final stale = e.syncIds.keys
+          .where((g) => !validGroups.contains(g))
+          .toList(growable: false);
+      if (stale.isEmpty) continue;
+      for (final g in stale) {
+        e.syncIds.remove(g);
+        e.syncVersions.remove(g);
+      }
+      if (e.syncIds.isEmpty) e.dirty = false;
+      changed = true;
+    }
+    if (!changed) return;
+    notifyListeners();
+    await _save();
+  }
+
+  Future<void> markDirty(String id) async {
+    final e = _entries[id];
+    if (e == null) return;
+    e.dirty = true;
+    notifyListeners();
+    await _save();
+  }
+
+  // 把一份内容另存为新的本地独有公告（“分开/转存”时用），返回新公告
+  Block addLocalCopy(Block source, {String authorId = ''}) {
     final block = Block(
       id: _newId(),
       title: source.title,
@@ -775,18 +840,62 @@ class BoardStore extends ChangeNotifier {
       block: block,
       updatedAt: _nowMs(),
       updatedBy: _deviceId,
-      detached: true,
+      authorId: authorId,
     );
     _insertByTime(block.id);
     notifyListeners();
     return block;
   }
 
-  // 确认采用云端版本（即使这条之前是本地独有的）
+  // 接收云端公告：本机存一份只读副本，并记住它来自哪个群、哪个版本
   void adoptRemote(RemoteBlock rb) {
-    final e = _entries[rb.id];
-    if (e != null) e.detached = false;
-    replaceWithRemote(rb);
+    final block = rb.block;
+    final local = _entries[rb.id];
+    if (block == null) {
+      if (local != null) {
+        _entries.remove(rb.id);
+        _order.remove(rb.id);
+      }
+      return;
+    }
+    if (local == null) {
+      final entry = StoredBlock(
+        block: block,
+        updatedAt: rb.updatedAt,
+        updatedBy: rb.updatedBy,
+        authorId: rb.authorId,
+      );
+      if (rb.groupId.isNotEmpty) {
+        entry.syncIds[rb.groupId] = rb.id;
+        entry.syncVersions[rb.groupId] = rb.version;
+      }
+      _entries[rb.id] = entry;
+      _insertByTime(rb.id);
+      return;
+    }
+    final wasDeleted = local.deleted;
+    local.deleted = false;
+    local.block = block;
+    local.dirty = false;
+    local.updatedAt = rb.updatedAt;
+    local.updatedBy = rb.updatedBy;
+    if (rb.authorId.isNotEmpty) local.authorId = rb.authorId;
+    if (rb.groupId.isNotEmpty) {
+      local.syncIds[rb.groupId] = rb.id;
+      local.syncVersions[rb.groupId] = rb.version;
+    }
+    if (wasDeleted) _insertByTime(rb.id);
+  }
+
+  // 服务端把我自己同步出去的那条改了（比如管理端改的）：接受新内容
+  void adoptRemoteContent(String id, String groupId, RemoteBlock rb) {
+    final e = _entries[id];
+    if (e == null) return;
+    if (rb.block != null) e.block = rb.block!;
+    e.syncIds[groupId] = rb.id;
+    e.syncVersions[groupId] = rb.version;
+    e.updatedAt = rb.updatedAt;
+    e.updatedBy = rb.updatedBy;
   }
 
   // 重新上传前先把本机时间戳推到现在
@@ -799,81 +908,21 @@ class BoardStore extends ChangeNotifier {
 
   // ---------- 同步 ----------
 
-  // 用服务端当前行覆盖本地（冲突时服务端赢）
-  void replaceWithRemote(RemoteBlock rb) {
-    final block = rb.block;
-    final local = _entries[rb.id];
-    if (local != null && local.detached) return;
-    if (block == null) {
-      if (local != null) {
-        _entries.remove(rb.id);
-        _order.remove(rb.id);
-      }
-      return;
-    }
-    if (local == null) {
-      _entries[rb.id] = StoredBlock(
-        block: block,
-        version: rb.version,
-        uploaded: true,
-        updatedAt: rb.updatedAt,
-        updatedBy: rb.updatedBy,
-        groupId: rb.groupId,
-        authorId: rb.authorId,
-        allowOthers: rb.allowOthers,
-      );
-      _insertByTime(rb.id);
-      return;
-    }
-    final wasDeleted = local.deleted;
-    local.deleted = false;
-    local.block = block;
-    local.version = rb.version;
-    local.uploaded = true;
-    local.dirty = false;
-    local.updatedAt = rb.updatedAt;
-    local.updatedBy = rb.updatedBy;
-    if (rb.groupId.isNotEmpty) local.groupId = rb.groupId;
-    if (rb.authorId.isNotEmpty) local.authorId = rb.authorId;
-    local.allowOthers = rb.allowOthers;
-    if (wasDeleted) _insertByTime(rb.id);
-  }
-
-  void markUploaded(String id, int version) {
+  // 推送完某个群后，把版本对到服务端；内容没再变就把 dirty 清掉
+  Future<void> markPushed(
+    String id,
+    String groupId,
+    int version,
+    Block sent,
+    int sentAt,
+  ) async {
     final e = _entries[id];
     if (e == null) return;
-    e.uploaded = true;
-    e.detached = false;
-    e.deleted = false;
-    e.version = version;
-    e.dirty = false;
-  }
-
-  void markSynced(String id, int version) {
-    final e = _entries[id];
-    if (e == null) return;
-    e.version = version;
-    e.dirty = false;
-  }
-
-  // 推送期间用户可能又改了这条；只有内容和时间都没变才算同步完
-  void markUploadedIfUnchanged(String id, int version, Block sent, int sentAt) {
-    final e = _entries[id];
-    if (e == null) return;
-    e.uploaded = true;
-    e.version = version;
-    if (e.updatedAt == sentAt && e.block.sameContent(sent)) {
-      e.detached = false;
-      e.deleted = false;
-      e.dirty = false;
-    }
-  }
-
-  void markSyncedIfUnchanged(String id, int version, Block sent, int sentAt) {
-    final e = _entries[id];
-    if (e == null) return;
-    e.version = version;
+    if (!e.syncIds.containsKey(groupId)) return;
+    e.syncVersions[groupId] = version;
     if (e.updatedAt == sentAt && e.block.sameContent(sent)) e.dirty = false;
+    notifyListeners();
+    await _save();
   }
 
   void removeEntry(String id) {
