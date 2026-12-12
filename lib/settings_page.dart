@@ -1,0 +1,489 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
+
+import 'about_page.dart';
+import 'api.dart';
+import 'app_dialog.dart';
+import 'board_store.dart';
+import 'default_actions.dart';
+import 'display_settings.dart';
+import 'export_txt.dart';
+import 'model.dart';
+import 'native.dart';
+import 'reminder.dart';
+import 'theme.dart';
+import 'ui.dart';
+
+// 设置页：显示 / 默认行为 / 权限 / 数据 / 关于
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({
+    super.key,
+    required this.api,
+    required this.currentVersion,
+    required this.onCheckUpdate,
+  });
+
+  final Api api;
+  final String currentVersion;
+  final Future<void> Function() onCheckUpdate;
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SectionDivider extends StatelessWidget {
+  const _SectionDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Padding(
+      padding: EdgeInsets.symmetric(horizontal: AppSpace.gutter),
+      child: Divider(height: 1),
+    );
+  }
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  bool _busy = false;
+  bool? _calendarOn;
+
+  @override
+  void initState() {
+    super.initState();
+    bodyDisplayController.addListener(_refresh);
+    defaultActions.addListener(_refresh);
+    reminderStore.addListener(_refresh);
+    _loadCalendarPermission();
+  }
+
+  @override
+  void dispose() {
+    bodyDisplayController.removeListener(_refresh);
+    defaultActions.removeListener(_refresh);
+    reminderStore.removeListener(_refresh);
+    super.dispose();
+  }
+
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadCalendarPermission() async {
+    final granted = await Native.calendarPermission();
+    if (granted) await reminderStore.markCalendarGranted();
+    if (mounted) setState(() => _calendarOn = granted);
+  }
+
+  Future<void> _openCalendar() async {
+    if (_calendarOn == true) {
+      await Native.openCalendarSettings();
+      return;
+    }
+    // 开过又被关掉：点“重新开启”直接再弹一次系统权限申请，不进设置。
+    if (reminderStore.calendarEverGranted) {
+      final r = await Native.requestCalendarPermission();
+      if (!mounted) return;
+      if (r == 'granted') {
+        await reminderStore.markCalendarGranted();
+        reminderStore.refresh();
+        await _loadCalendarPermission();
+      } else {
+        _snack('日历权限仍未开启');
+      }
+      return;
+    }
+    final result = await Native.requestCalendarPermission();
+    if (!mounted) return;
+    if (result == 'granted') {
+      await reminderStore.markCalendarGranted();
+      reminderStore.refresh();
+      await _loadCalendarPermission();
+      return;
+    }
+    await Native.openCalendarSettings();
+    if (!mounted) return;
+    await _loadCalendarPermission();
+  }
+
+  Future<void> _pickTheme() async {
+    final mode = await showAppChoiceDialog<ThemeMode>(
+      context: context,
+      title: '深色模式',
+      selected: themeController.value,
+      choices: [
+        for (final mode in ThemeMode.values)
+          AppChoice(
+            value: mode,
+            label: ThemeController.label(mode),
+            icon: switch (mode) {
+              ThemeMode.system => Icons.brightness_auto_outlined,
+              ThemeMode.light => Icons.light_mode_outlined,
+              ThemeMode.dark => Icons.dark_mode_outlined,
+            },
+          ),
+      ],
+    );
+    if (mode == null) return;
+    await themeController.setMode(mode);
+    if (mounted) setState(() {});
+  }
+
+  // ---------- 外观：首页正文显示 ----------
+
+  Future<void> _pickBodyDisplay() async {
+    final current = bodyDisplayController.mode;
+    final mode = await showAppChoiceDialog<BodyDisplayMode>(
+      context: context,
+      title: '正文显示',
+      selected: current,
+      choices: [
+        for (final m in BodyDisplayMode.values)
+          AppChoice(
+            value: m,
+            label: switch (m) {
+              BodyDisplayMode.auto => '自动折叠',
+              BodyDisplayMode.hidden => '不显示',
+              BodyDisplayMode.lines => '手动设置',
+              BodyDisplayMode.full => '全部展开',
+            },
+            icon: switch (m) {
+              BodyDisplayMode.auto => Icons.auto_awesome_outlined,
+              BodyDisplayMode.hidden => Icons.visibility_off_outlined,
+              BodyDisplayMode.lines => Icons.notes_rounded,
+              BodyDisplayMode.full => Icons.unfold_more_rounded,
+            },
+          ),
+      ],
+    );
+    if (mode == null) return;
+    if (mode == BodyDisplayMode.lines) {
+      final lines = await _askBodyLines();
+      if (lines == null) return;
+      await bodyDisplayController.setLines(lines);
+    } else {
+      await bodyDisplayController.setMode(mode);
+    }
+  }
+
+  Future<int?> _askBodyLines() async {
+    final controller = TextEditingController(
+      text: '${bodyDisplayController.lines}',
+    );
+    var error = '';
+    final result = await showDialog<int>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final colors = AppColors.of(ctx);
+          return AlertDialog(
+            titlePadding: const EdgeInsets.fromLTRB(24, 24, 24, 4),
+            contentPadding: const EdgeInsets.fromLTRB(24, 10, 24, 4),
+            actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            title: const Text('正文行数'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  style: TextStyle(fontSize: 16, color: colors.title),
+                  decoration: InputDecoration(
+                    suffixText: '行',
+                    errorText: error,
+                    filled: true,
+                    fillColor: colors.imagePlaceholder.withValues(alpha: 0.7),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(11),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final n = int.tryParse(controller.text.trim());
+                  if (n == null || n < 1 || n > 50) {
+                    setLocal(() => error = '请输入 1~50');
+                    return;
+                  }
+                  Navigator.pop(ctx, n);
+                },
+                style: FilledButton.styleFrom(
+                  backgroundColor: colors.primaryButton,
+                  foregroundColor: colors.primaryButtonFg,
+                ),
+                child: const Text('确定'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    controller.dispose();
+    return result;
+  }
+
+  // ---------- 默认行为：删除 / 覆盖 ----------
+
+  Future<void> _pickDeleteAction() async {
+    final target = await showAppChoiceDialog<EditTarget>(
+      context: context,
+      title: '删除操作',
+      selected: defaultActions.deleteAction,
+      choices: [
+        for (final t in EditTarget.values)
+          AppChoice(
+            value: t,
+            label: deleteTargetLabel(t),
+            icon: switch (t) {
+              EditTarget.ask => Icons.help_outline,
+              EditTarget.both => Icons.delete_outline,
+              EditTarget.cloud => Icons.cloud_off_outlined,
+              EditTarget.local => Icons.smartphone_outlined,
+            },
+            destructive: t == EditTarget.both,
+          ),
+      ],
+    );
+    if (target == null) return;
+    await defaultActions.setDelete(target);
+  }
+
+  Future<void> _pickOverwriteAction() async {
+    final target = await showAppChoiceDialog<EditTarget>(
+      context: context,
+      title: '覆盖操作',
+      selected: defaultActions.overwriteAction,
+      choices: [
+        for (final t in EditTarget.values)
+          AppChoice(
+            value: t,
+            label: overwriteTargetLabel(t),
+            icon: switch (t) {
+              EditTarget.ask => Icons.help_outline,
+              EditTarget.both => Icons.sync_rounded,
+              EditTarget.cloud => Icons.cloud_upload_outlined,
+              EditTarget.local => Icons.smartphone_outlined,
+            },
+          ),
+      ],
+    );
+    if (target == null) return;
+    await defaultActions.setOverwrite(target);
+  }
+
+  // ---------- 操作：日历提醒 ----------
+
+  Future<void> _openAbout() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => AboutPage(
+          api: widget.api,
+          currentVersion: widget.currentVersion,
+          onCheckUpdate: widget.onCheckUpdate,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _export() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final blocks = boardStore.blocks;
+      if (blocks.isEmpty) {
+        _snack('没有可导出的公告');
+        return;
+      }
+      final now = DateTime.now();
+      final text = buildExportText(blocks);
+      final name = '号外公告-${DateFormat('yyyyMMdd-HHmm').format(now)}.txt';
+      final r = await Native.exportText(name, text);
+      if (!mounted) return;
+      if (r == 'ok') {
+        _snack('已导出 ${blocks.length} 条公告');
+      } else if (r == 'cancelled') {
+        // 用户取消，不提示
+      } else {
+        _snack('导出失败：$r');
+      }
+    } catch (e) {
+      if (mounted) _snack('导出失败：$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _import() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    String? text;
+    try {
+      text = await Native.importText();
+    } on NativeException catch (e) {
+      if (mounted) {
+        setState(() => _busy = false);
+        _snack('导入失败：${e.message}');
+      }
+      return;
+    }
+    if (text == null || !mounted) {
+      if (mounted) setState(() => _busy = false);
+      return;
+    }
+
+    List<ImportedBlock> blocks;
+    try {
+      blocks = parseExportText(text);
+    } on FormatException catch (e) {
+      if (mounted) {
+        setState(() => _busy = false);
+        _snack('导入失败：${e.message}');
+      }
+      return;
+    }
+    if (!mounted) return;
+
+    final ok = await showAppConfirm(
+      context,
+      title: '导入 ${blocks.length} 条公告？',
+      confirmLabel: '导入',
+    );
+    if (!ok || !mounted) {
+      if (mounted) setState(() => _busy = false);
+      return;
+    }
+
+    var done = 0;
+    try {
+      final created = await boardStore.createBatch([
+        for (final b in blocks)
+          Block(
+            id: '',
+            title: b.title,
+            body: b.body,
+            times: b.times,
+            source: b.source,
+            links: b.links,
+          ),
+      ]);
+      done = created.length;
+      if (mounted) _snack('已导入 $done 条公告');
+    } catch (e) {
+      if (mounted) _snack('已导入 $done 条，失败：$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final calendarText = _calendarOn == null
+        ? '…'
+        : _calendarOn!
+        ? '已开启'
+        : (reminderStore.calendarEverGranted ? '日历权限被关闭' : '未开启');
+    return Scaffold(
+      appBar: AppBar(title: const Text('设置')),
+      body: Column(
+        children: [
+          if (_busy) const LinearProgressIndicator(minHeight: 2),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.only(bottom: 24),
+              children: [
+                const SectionHeader('显示'),
+                _valueTile(
+                  '正文显示',
+                  bodyDisplayController.label,
+                  _pickBodyDisplay,
+                ),
+                _valueTile(
+                  '深色模式',
+                  ThemeController.label(themeController.value),
+                  _pickTheme,
+                ),
+                const _SectionDivider(),
+                const SectionHeader('默认行为'),
+                _valueTile(
+                  '删除操作',
+                  defaultActions.deleteLabel,
+                  _pickDeleteAction,
+                ),
+                _valueTile(
+                  '覆盖操作',
+                  defaultActions.overwriteLabel,
+                  _pickOverwriteAction,
+                ),
+                const _SectionDivider(),
+                const SectionHeader('权限'),
+                _valueTile('日历提醒', calendarText, _openCalendar),
+                const _SectionDivider(),
+                const SectionHeader('数据'),
+                _actionTile(
+                  '导入公告',
+                  Icons.chevron_right,
+                  _busy ? null : _import,
+                ),
+                _actionTile(
+                  '导出公告',
+                  Icons.chevron_right,
+                  _busy ? null : _export,
+                ),
+                const _SectionDivider(),
+                _actionTile('关于', Icons.chevron_right, _openAbout),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // 右侧显示当前值 + 箭头：点开是选项弹窗
+  Widget _valueTile(String title, String value, VoidCallback? onTap) {
+    return ListTile(
+      title: Text(title),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 132),
+            child: ValueText(value),
+          ),
+          const SizedBox(width: 6),
+          const Icon(Icons.chevron_right, size: 18),
+        ],
+      ),
+      onTap: onTap,
+    );
+  }
+
+  // 右侧是动作图标：点一下直接执行（导入、导出、进入关于）
+  Widget _actionTile(String title, IconData icon, VoidCallback? onTap) {
+    return ListTile(
+      title: Text(title),
+      trailing: Icon(icon, size: 18, color: AppColors.of(context).meta),
+      onTap: onTap,
+    );
+  }
+}

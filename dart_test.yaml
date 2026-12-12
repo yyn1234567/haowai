@@ -1,0 +1,5 @@
+# 真实网络测试默认跳过；手动运行：
+#   flutter test --run-skipped --tags live test/live/lanzou_live_test.dart
+tags:
+  live:
+    skip: "真实网络测试，默认跳过"
