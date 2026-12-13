@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 
 import 'account.dart';
 import 'api.dart';
-import 'app_dialog.dart';
 import 'block_images.dart';
 import 'board_store.dart';
 import 'edit_page.dart';
@@ -38,6 +37,7 @@ class PreviewPage extends StatefulWidget {
     this.readOnly = false,
     this.actions,
     this.onOpenSyncScope,
+    this.onEdit,
   });
 
   final Api api;
@@ -56,6 +56,9 @@ class PreviewPage extends StatefulWidget {
 
   // 上云 / 修改同步范围
   final Future<void> Function()? onOpenSyncScope;
+
+  // 云端公告的在线编辑入口（编辑别人的公告也可以）
+  final Future<void> Function()? onEdit;
 
   @override
   State<PreviewPage> createState() => _PreviewPageState();
@@ -138,16 +141,19 @@ class _PreviewPageState extends State<PreviewPage> {
     }
   }
 
+  Future<void> _editCloud() async {
+    if (_editing || widget.onEdit == null) return;
+    setState(() => _editing = true);
+    try {
+      await widget.onEdit!();
+      if (mounted) Navigator.of(context).pop(true);
+    } finally {
+      if (mounted) setState(() => _editing = false);
+    }
+  }
+
   // 别人的公告只能删本地这一份
   Future<void> _deleteLocal() async {
-    final ok = await showAppConfirm(
-      context,
-      title: '删除这条公告？',
-      message: '只删除本机这份，不会影响其他人看到的公告',
-      confirmLabel: '删除',
-      destructive: true,
-    );
-    if (!ok || !mounted) return;
     try {
       await syncEngine.deleteLocalOnly(widget.block.id);
       if (!mounted) return;
@@ -302,6 +308,18 @@ class _PreviewPageState extends State<PreviewPage> {
       appBar: AppBar(
         title: const Text('预览公告'),
         actions: [
+          if (widget.onEdit != null)
+            IconButton(
+              tooltip: '编辑',
+              onPressed: _editing ? null : _editCloud,
+              icon: _editing
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.edit_outlined, size: 21),
+            ),
           if (canSync)
             IconButton(
               tooltip: synced ? '修改同步范围' : '同步公告',
@@ -419,6 +437,7 @@ class _PreviewPageState extends State<PreviewPage> {
               readOnly: widget.readOnly || !_mine,
               onRemind: _openReminder,
             ),
+            const SizedBox(height: 56),
           ],
         ),
       ),

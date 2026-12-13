@@ -1,14 +1,16 @@
 import 'package:flutter/material.dart';
 
+import 'cloud_tile.dart';
 import 'groups.dart';
 import 'hidden_store.dart';
 import 'sync_engine.dart';
 import 'theme.dart';
-import 'ui.dart';
 
-// 隐藏页：云端页右下角“隐”进来，集中管理被隐藏的云端公告。
+// 隐藏页：云端页右下角“隐”进来；样式和云端页完全一致，点开后预览里取消隐藏。
 class HiddenPage extends StatefulWidget {
-  const HiddenPage({super.key});
+  const HiddenPage({super.key, required this.onOpen});
+
+  final ValueChanged<CloudItem> onOpen;
 
   @override
   State<HiddenPage> createState() => _HiddenPageState();
@@ -44,7 +46,7 @@ class _HiddenPageState extends State<HiddenPage> {
         .where((e) => hiddenStore.contains(e.id))
         .toList(growable: false);
     return Scaffold(
-      appBar: AppBar(title: const Text('隐藏')),
+      appBar: AppBar(title: const Text('隐藏的公告')),
       body: items.isEmpty
           ? Center(
               child: Text(
@@ -57,38 +59,10 @@ class _HiddenPageState extends State<HiddenPage> {
               itemCount: items.length,
               itemBuilder: (context, i) {
                 final item = items[i];
-                final block = item.block ?? item.local;
-                final group = _nameOf(item);
-                final author = item.entry.author.isNotEmpty
-                    ? item.entry.author
-                    : '管理端';
-                return Column(
-                  children: [
-                    ListTile(
-                      title: Text(
-                        block?.title ?? '已删除的公告',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        [
-                          if (group.isNotEmpty) group,
-                          author,
-                        ].join(' · '),
-                        style: TextStyle(fontSize: 12, color: colors.meta),
-                      ),
-                      trailing: TextButton(
-                        onPressed: () => hiddenStore.unhide(item.id),
-                        child: const Text('取消隐藏'),
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpace.gutter,
-                      ),
-                      child: Divider(height: 1, color: colors.divider),
-                    ),
-                  ],
+                return CloudTile(
+                  item: item,
+                  groupName: _nameOf(item),
+                  onTap: () => widget.onOpen(item),
                 );
               },
             ),

@@ -42,7 +42,6 @@ Future<void> _pump(
   List<CloudItem> items, {
   List<ConflictCopy> conflicts = const [],
   Set<String> hiddenIds = const {},
-  VoidCallback? onOpenHidden,
 }) async {
   tester.view.physicalSize = const Size(360, 720);
   tester.view.devicePixelRatio = 1;
@@ -56,7 +55,6 @@ Future<void> _pump(
           nowSec: 9000,
           onRefresh: () async {},
           onOpen: (_) {},
-          onOpenHidden: onOpenHidden ?? () {},
           hiddenIds: hiddenIds,
           groupNameOf: (_) => '',
           conflicts: conflicts,
@@ -116,19 +114,15 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('隐藏的公告不出现在云端页，隐按钮能进隐藏页', (tester) async {
-    var opened = false;
+  testWidgets('隐藏的公告不出现在云端页', (tester) async {
     await _pump(
       tester,
       [CloudItem(tag: CloudTag.added, entry: _live(_b('a1', '藏起来的公告', 1000)))],
       hiddenIds: const {'a1'},
-      onOpenHidden: () => opened = true,
     );
 
     expect(find.text('藏起来的公告'), findsNothing);
     expect(find.text('云端没有新内容'), findsOneWidget);
-    await tester.tap(find.text('隐'));
-    expect(opened, isTrue);
     expect(tester.takeException(), isNull);
   });
 

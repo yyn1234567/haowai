@@ -20,13 +20,28 @@ import 'ui.dart';
 
 // 新建 / 编辑公告。返回 true 表示有改动，调用方需要刷新列表
 class EditPage extends StatefulWidget {
-  const EditPage({super.key, required this.api, this.block});
+  const EditPage({super.key, required this.api, this.block, this.cloud});
 
   final Api api;
   final Block? block;
 
+  // 云端公告直接在线编辑：只改某个群的那一条，不建本地公告
+  final CloudEditTarget? cloud;
+
   @override
   State<EditPage> createState() => _EditPageState();
+}
+
+class CloudEditTarget {
+  const CloudEditTarget({
+    required this.remoteId,
+    required this.groupId,
+    required this.version,
+  });
+
+  final String remoteId;
+  final String groupId;
+  final int version;
 }
 
 class _EditPageState extends State<EditPage> {
@@ -358,7 +373,9 @@ class _EditPageState extends State<EditPage> {
     final id = widget.block?.id;
     final entry = id == null ? null : boardStore.entryOf(id);
     final mine = entry == null || isOwnBlock(entry);
-    final onBothSides = id != null && mine && entry != null && entry.uploaded;
+    final cloud = widget.cloud;
+    final onBothSides =
+        cloud == null && id != null && mine && entry != null && entry.uploaded;
 
     // 已经在云端的那条：先问清这次修改落到哪边（设置里可设默认）
     final preset = defaultActions.overwriteAction;
@@ -419,6 +436,27 @@ class _EditPageState extends State<EditPage> {
         return;
       }
 
+      // 云端公告在线编辑：只改这一个群里的那一条，作者仍是发布人
+      if (cloud != null) {
+        await syncEngine.editCloudBlock(
+          Block(
+            id: cloud.remoteId,
+            title: title,
+            body: body,
+            times: times,
+            images: names,
+            source: source,
+            links: links,
+          ),
+          remoteId: cloud.remoteId,
+          groupId: cloud.groupId,
+          baseVersion: cloud.version,
+        );
+        if (!mounted) return;
+        Navigator.of(context).pop(true);
+        return;
+      }
+
       final before = entry?.block;
       await boardStore.update(
         id!,
@@ -468,6 +506,35 @@ class _EditPageState extends State<EditPage> {
 
   Future<void> _delete() async {
     final block = widget.block!;
+    final cloud = widget.cloud;
+
+    // 云端公告：所有人都有权删，但删掉后整个群都看不到，先确认
+    if (cloud != null) {
+      final ok = await showAppConfirm(
+        context,
+        title: '删除这条云端公告？',
+        message: '删除后群里的所有人都看不到',
+        confirmLabel: '删除',
+        destructive: true,
+      );
+      if (!ok || !mounted) return;
+      setState(() => _saving = true);
+      try {
+        await syncEngine.deleteCloudBlock(
+          remoteId: cloud.remoteId,
+          groupId: cloud.groupId,
+          baseVersion: cloud.version,
+        );
+        if (!mounted) return;
+        Navigator.of(context).pop(true);
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => _saving = false);
+        _snack('删除失败：$e');
+      }
+      return;
+    }
+
     final entry = boardStore.entryOf(block.id);
     final mine = entry == null || isOwnBlock(entry);
     final onBothSides = mine && entry != null && entry.uploaded;
@@ -480,7 +547,6 @@ class _EditPageState extends State<EditPage> {
         destructive: true,
       );
       if (!ok || !mounted) return;
-
       setState(() => _saving = true);
       try {
         if (mine) {
@@ -529,10 +595,7 @@ class _EditPageState extends State<EditPage> {
           ),
         ],
       );
-      if (picked == null) {
-        if (mounted) _snack('已取消');
-        return;
-      }
+      if (picked == null) return;
       choice = picked;
     }
 

@@ -128,7 +128,7 @@ class _AboutPageState extends State<AboutPage> {
           if (online)
             ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-              title: const Text('打开github仓库'),
+              title: const Text('github仓库'),
               trailing: const Icon(Icons.chevron_right, size: 18),
               onTap: _openRepo,
             ),

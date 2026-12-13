@@ -157,6 +157,7 @@ class MainActivity : FlutterActivity() {
     }
 
     // 账号绑定用的设备号：同一台手机重装后保持不变。
+    // 必须继续用 ANDROID_ID：2.0.1 及以前绑定的都是它，换成别的值会让老账号全部登不进。
     private fun deviceId(): String {
         return try {
             Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""

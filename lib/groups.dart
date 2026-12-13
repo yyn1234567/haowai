@@ -134,6 +134,7 @@ class GroupStore extends ChangeNotifier {
   List<JoinRequestItem> _incoming = const [];
   bool _loaded = false;
   bool _loading = false;
+  Future<void>? _loadingFuture;
   String? _error;
 
   // 上次快照里“申请中”的群：下次看到它变成已加入，就在首页提示已通过
@@ -181,15 +182,23 @@ class GroupStore extends ChangeNotifier {
 
   bool get canCreate => myGroup == null;
 
-  Future<void> load({bool force = false}) async {
+  Future<void> load({bool force = false}) {
     if (!accountStore.online) {
       _clear();
       _loaded = true;
       notifyListeners();
-      return;
+      return Future<void>.value();
     }
-    if (_loading) return;
-    if (_loaded && !force) return;
+    // 已经有一次加载在跑：等它，别让调用方拿到“空群组”继续做绑定清理
+    final running = _loadingFuture;
+    if (running != null) return running;
+    if (_loaded && !force) return Future<void>.value();
+    final future = _load();
+    _loadingFuture = future;
+    return future.whenComplete(() => _loadingFuture = null);
+  }
+
+  Future<void> _load() async {
     await _ensureWatchLoaded();
     _loading = true;
     _error = null;

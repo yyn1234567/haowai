@@ -7,6 +7,14 @@ class ChangelogEntry {
 }
 
 const appChangelog = <ChangelogEntry>[
+  ChangelogEntry(
+    '2.0.2',
+    '优化启动速度\n重做标题指引\n云端公告可在线编辑\n新增同步状态面板\n修复改同步范围后公告游离云端的问题',
+  ),
+  ChangelogEntry(
+    '2.0.1',
+    '新增公告转存逻辑\n新增隐藏页\n更改引导页显示时机\n优化登录逻辑和UI\n优化群组申请逻辑\n添加仓库入口\n修复同步bug\n修复日历权限跳转问题',
+  ),
   ChangelogEntry('2.0.0', '加入班级列表，添加群组管理'),
   ChangelogEntry('1.9.3', '优化数据去重逻辑\n清理死代码\n移端口防apk泄露'),
   ChangelogEntry('1.9.2', '修复了已知的bug\n优化数据同步逻辑'),

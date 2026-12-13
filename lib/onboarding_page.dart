@@ -74,30 +74,18 @@ class _OnboardingPageState extends State<OnboardingPage> {
         nickname: nickname,
         device: device,
       );
-      final token = (raw['token'] as String?) ?? '';
-      final member = (raw['member'] as Map?) ?? const {};
-      if (token.isEmpty) {
-        throw ApiException('服务器返回了看不懂的内容');
-      }
-      final account = Account(
-        memberId: (member['id'] as String?) ?? '',
-        username: (member['username'] as String?) ?? nickname,
-        initials: (member['initials'] as String?) ?? '',
-        token: token,
-      );
-      await accountStore.signIn(account);
-      groupStore.applyRaw(raw);
-      if (!mounted) return;
-      setState(() => _busy = false);
-      FocusManager.instance.primaryFocus?.unfocus();
-      await _page.nextPage(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOut,
-      );
+      await _applyLogin(raw, nickname);
+      await _goSecond();
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
-      if (_isIdentityConflict(e.message)) {
+      final code = e.data?['code'];
+      if (code == 'device') {
+        await _showAccountTaken();
+      } else if (code == 'nickname') {
+        final old = (e.data?['old_username'] as String?) ?? '';
+        await _handleNicknameMismatch(name: name, nickname: nickname, old: old);
+      } else if (_isIdentityConflict(e.message)) {
         await _showIdentityConflict(e.message);
       } else {
         _snack(e.message);
@@ -109,11 +97,120 @@ class _OnboardingPageState extends State<OnboardingPage> {
     }
   }
 
+  Future<void> _applyLogin(
+    Map<String, dynamic> raw,
+    String fallbackName,
+  ) async {
+    final token = (raw['token'] as String?) ?? '';
+    final member = (raw['member'] as Map?) ?? const {};
+    if (token.isEmpty) {
+      throw ApiException('服务器返回了看不懂的内容');
+    }
+    final account = Account(
+      memberId: (member['id'] as String?) ?? '',
+      username: (member['username'] as String?) ?? fallbackName,
+      initials: (member['initials'] as String?) ?? '',
+      token: token,
+    );
+    await accountStore.signIn(account);
+    groupStore.applyRaw(raw);
+  }
+
+  Future<void> _goSecond() async {
+    if (!mounted) return;
+    setState(() => _busy = false);
+    FocusManager.instance.primaryFocus?.unfocus();
+    await _page.nextPage(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+    );
+  }
+
+  // 换设备 / 被顶号：只提示，不允许继续
+  Future<void> _showAccountTaken() async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('账号已被注册'),
+        content: const Text('如果更换设备或者被顶号\n请联系开发者重置'),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // 昵称和之前不同：允许继续，但先确认是否应用新昵称
+  Future<void> _handleNicknameMismatch({
+    required String name,
+    required String nickname,
+    required String old,
+  }) async {
+    final oldName = old.isEmpty ? '（未知）' : old;
+    final apply = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('设置的昵称与之前不符'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('之前的昵称：$oldName'),
+            const SizedBox(height: 10),
+            const Text('是否应用新昵称？'),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确认'),
+          ),
+        ],
+      ),
+    );
+    if (apply != true || !mounted) {
+      if (mounted) setState(() => _busy = false);
+      return;
+    }
+    if (old.isEmpty) {
+      setState(() => _busy = false);
+      _snack('昵称与云端记录不一致，请联系开发者重置');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      var device = await Native.deviceId();
+      if (device.isEmpty) device = boardStore.deviceId;
+      // 先用旧昵称登录，再把昵称改成新的
+      final raw = await appApi.session(
+        name: name,
+        nickname: old,
+        device: device,
+      );
+      await _applyLogin(raw, old);
+      await accountStore.rename(nickname);
+      if (!mounted) return;
+      await _goSecond();
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _snack(e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _snack('$e');
+    }
+  }
+
   bool _isIdentityConflict(String message) =>
-      message.contains('平行宇宙') ||
-      message.contains('盗号') ||
-      message.contains('已经注册过昵称') ||
-      message.contains('已绑定其它设备');
+      message.contains('平行宇宙') || message.contains('盗号');
 
   Future<void> _showIdentityConflict(String message) async {
     final lines = message
@@ -122,7 +219,9 @@ class _OnboardingPageState extends State<OnboardingPage> {
         .where((e) => e.isNotEmpty)
         .toList();
     final title = lines.isEmpty ? '平行宇宙里发现了另一个你' : lines.first;
-    final body = lines.length > 1 ? lines.sublist(1).join('\n') : '盗号了？请联系开发者重置';
+    final body = lines.length > 1
+        ? lines.sublist(1).join('\n')
+        : '盗号了？请联系开发者重置';
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -288,12 +387,19 @@ class _OnboardingPageState extends State<OnboardingPage> {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    return Scaffold(
-      body: SafeArea(
-        child: PageView(
-          controller: _page,
-          physics: const NeverScrollableScrollPhysics(),
-          children: [_firstPage(colors), _secondPage(colors)],
+    // 登录已经成功时按返回键，直接进主界面，不要退回离线状态的旧首页
+    return PopScope(
+      canPop: !accountStore.online,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop && accountStore.online) _enterMain();
+      },
+      child: Scaffold(
+        body: SafeArea(
+          child: PageView(
+            controller: _page,
+            physics: const NeverScrollableScrollPhysics(),
+            children: [_firstPage(colors), _secondPage(colors)],
+          ),
         ),
       ),
     );
@@ -309,31 +415,25 @@ class _OnboardingPageState extends State<OnboardingPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SizedBox(
-          height: 48,
-          child: Row(
-            children: [
-              back,
-              Text(
-                '你是？',
-                style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w600,
-                  color: colors.title,
-                ),
-              ),
-            ],
-          ),
-        ),
+        SizedBox(height: 48, child: Row(children: [back])),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(
               AppSpace.gutter,
-              AppSpace.xl,
+              AppSpace.m,
               AppSpace.gutter,
               AppSpace.xl,
             ),
             children: [
+              Text(
+                '你是？',
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                  color: colors.title,
+                ),
+              ),
+              const SizedBox(height: AppSpace.xl),
               Text(
                 '确认你的身份',
                 style: TextStyle(
@@ -405,62 +505,69 @@ class _OnboardingPageState extends State<OnboardingPage> {
             AppSpace.gutter,
             0,
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '公告接收渠道',
-                style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                  color: colors.title,
-                ),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              '公告接收渠道',
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w700,
+                color: colors.title,
               ),
-              const SizedBox(height: 18),
-              Text(
-                '将加入',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.5,
-                  color: colors.meta,
-                ),
-              ),
-              const SizedBox(height: 4),
-              if (publicGroup == null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  child: Text(
-                    '公共群组  ${groupStore.groups.isEmpty ? '' : '—'}',
-                    style: TextStyle(fontSize: 15, color: colors.meta),
-                  ),
-                )
-              else
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  child: Row(
-                    children: [
-                      Text(
-                        publicGroup.name,
-                        style: TextStyle(fontSize: 15, color: colors.title),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${publicGroup.members} 人',
-                        style: TextStyle(fontSize: 13, color: colors.meta),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
+            ),
           ),
         ),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.only(bottom: 24),
             children: [
+              const SizedBox(height: 18),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpace.gutter,
+                ),
+                child: Text(
+                  '将加入',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.5,
+                    color: colors.meta,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 4),
+              if (publicGroup == null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpace.gutter,
+                    vertical: 8,
+                  ),
+                  child: Text(
+                    '公共群组  —',
+                    style: TextStyle(fontSize: 15, color: colors.meta),
+                  ),
+                )
+              else
+                _joinedRow(
+                  colors,
+                  name: publicGroup.name,
+                  members: publicGroup.members,
+                  owner: false,
+                  code: '',
+                  creator: '',
+                ),
+              for (final g in privateGroups)
+                _joinedRow(
+                  colors,
+                  name: g.name,
+                  members: g.members,
+                  owner: g.isOwner,
+                  code: g.code,
+                  creator: g.creator,
+                ),
               const SectionHeader('发现'),
-              if (privateGroups.isEmpty && discover.isEmpty)
+              if (discover.isEmpty)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
                     AppSpace.gutter,
@@ -469,46 +576,49 @@ class _OnboardingPageState extends State<OnboardingPage> {
                     0,
                   ),
                   child: Text(
-                    '同寝还没有人建群组',
+                    '同寝还没有其他群组',
                     style: TextStyle(fontSize: 13, color: colors.meta),
                   ),
                 ),
-              for (final g in privateGroups) _groupRow(g, colors),
               for (final g in discover) _discoverRow(g, colors),
               Padding(
                 padding: const EdgeInsets.fromLTRB(
                   AppSpace.gutter,
-                  AppSpace.l,
+                  AppSpace.m,
                   AppSpace.gutter,
                   0,
                 ),
                 child: Row(
                   children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: groupStore.canCreate
-                            ? _createGroup
-                            : null,
-                        child: _action == 'create'
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Text('新建群组'),
+                    if (groupStore.canCreate) ...[
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: _action.isEmpty ? _createGroup : null,
+                          child: _action == 'create'
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Text('新建群组'),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: AppSpace.m),
+                      const SizedBox(width: AppSpace.m),
+                    ],
                     Expanded(
                       child: OutlinedButton(
-                        onPressed: _action == '' ? _joinByCode : null,
+                        onPressed: _action.isEmpty ? _joinByCode : null,
                         child: _action == 'join'
                             ? const SizedBox(
                                 width: 16,
                                 height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2),
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
                               )
-                            : const Text('加入其它群组'),
+                            : const Text('加入其他群组'),
                       ),
                     ),
                   ],
@@ -544,34 +654,58 @@ class _OnboardingPageState extends State<OnboardingPage> {
     );
   }
 
-  Widget _groupRow(GroupInfo g, AppColors colors) {
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: AppSpace.gutter),
-      title: Row(
+  // 已经在里面的群：名字 + 人数 + 我创建的 + 识别码
+  Widget _joinedRow(
+    AppColors colors, {
+    required String name,
+    required int members,
+    required bool owner,
+    required String code,
+    required String creator,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpace.gutter,
+        vertical: 8,
+      ),
+      child: Row(
         children: [
           Flexible(
             child: Text(
-              g.name,
+              name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 15, color: colors.title),
             ),
           ),
           const SizedBox(width: 8),
           Text(
-            '${g.members} 人',
+            '$members 人',
             style: TextStyle(fontSize: 13, color: colors.meta),
           ),
+          if (owner) ...[
+            const SizedBox(width: 8),
+            Text('我创建的', style: TextStyle(fontSize: 12, color: colors.meta)),
+            if (code.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Text(
+                '识别码 $code',
+                style: TextStyle(fontSize: 12, color: colors.meta),
+              ),
+            ],
+          ] else if (creator.isNotEmpty) ...[
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                '群主 $creator',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, color: colors.meta),
+              ),
+            ),
+          ],
         ],
       ),
-      subtitle: g.isOwner
-          ? Text(
-              '识别码 ${g.code}',
-              style: TextStyle(fontSize: 12, color: colors.meta),
-            )
-          : Text(
-              '群主 ${g.creator}',
-              style: TextStyle(fontSize: 12, color: colors.meta),
-            ),
     );
   }
 
@@ -583,11 +717,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
       title: Row(
         children: [
           Flexible(
-            child: Text(
-              g.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+            child: Text(g.name, maxLines: 1, overflow: TextOverflow.ellipsis),
           ),
           const SizedBox(width: 8),
           Text(

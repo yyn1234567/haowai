@@ -67,6 +67,16 @@ class SyncEngine extends ChangeNotifier {
   String? _error;
   int _serverNow = 0;
 
+  // 同步和改同步范围不能交叉执行：否则删掉的云端行会被旧绑定重新写回去，
+  // 公告就“游离”在云端了。所有会改云端绑定的操作都排到这一条链上。
+  Future<void> _chain = Future.value();
+
+  Future<T> _locked<T>(Future<T> Function() action) {
+    final result = _chain.then((_) => action());
+    _chain = result.then<void>((_) {}, onError: (_) {});
+    return result;
+  }
+
   bool get syncing => _syncing;
   String? get error => _error;
   int get serverNow => _serverNow;
@@ -75,11 +85,18 @@ class SyncEngine extends ChangeNotifier {
 
   List<CloudItem> get cloudItems {
     final visible = groupStore.visibleIds.toSet();
+    // 转存出去的副本带着来源公告 id：同一个公告同时存在于公共群和寝室群时，
+    // 只保留寝室群（副本）那一条，避免自己寝室的人看到两条一样的。
+    final copies = <String>{
+      for (final e in cloud.entries)
+        if (!e.deleted && e.originId.isNotEmpty) e.originId,
+    };
     final items = <CloudItem>[];
     for (final entry in cloud.entries) {
       if (entry.groupId.isNotEmpty && !visible.contains(entry.groupId)) {
         continue;
       }
+      if (copies.contains(entry.id)) continue;
       final local = store.entryForRemote(entry.id, entry.groupId);
       // 自己同步出去的副本不参与“待接收”，它自己会保持同步
       if (local != null && isOwnBlock(local)) continue;
@@ -140,6 +157,11 @@ class SyncEngine extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    await _locked(_syncNow);
+  }
+
+  Future<void> _syncNow() async {
+    if (_syncing) return;
     _syncing = true;
     _error = null;
     notifyListeners();
@@ -150,29 +172,40 @@ class SyncEngine extends ChangeNotifier {
         await groupStore.load(force: true);
       }
       if (groupStore.error != null) failure ??= groupStore.error;
-      if (groupStore.error == null) {
+      // 群组没加载成功时绝不能拿空集合去 prune，否则会把全部同步绑定清掉
+      if (groupStore.loaded &&
+          groupStore.error == null &&
+          groupStore.groups.isNotEmpty) {
         // 退出/解散后本机还留着的绑定要清掉
-        await store.pruneBindings({
-          for (final g in groupStore.groups) g.id,
-        });
+        await store.pruneBindings({for (final g in groupStore.groups) g.id});
       }
+      final epochAtStart = store.epoch;
       for (final g in groupStore.visibleGroups) {
         try {
           final data = await api.pull(
             group: g.id,
             since: store.cursorFor(g.id),
-            epoch: store.epoch,
+            // 用本轮开始时的 epoch：一个群换代后，后面的群也要全量，不能拿新 epoch + 旧游标
+            epoch: epochAtStart,
           );
           _serverNow = data.now;
           // 某个群回档/换代只清这个群的镜像，别把其它群一起清掉
           if (data.full) cloud.removeGroup(g.id);
           cloud.applyPull(data);
           await _applyPulled(g.id, data.items);
+          if (data.full) {
+            await store.pruneGroupBindings(g.id, {
+              for (final item in data.items) item.id,
+            });
+          }
           await store.commit(cursors: {g.id: data.rev}, epoch: data.epoch);
         } on ApiException catch (e) {
           failure ??= e.message;
         }
       }
+      // 2.0.1 里改同步范围可能把本地绑定弄丢，公告就“游离”在云端：
+      // 内容、作者都对得上时把绑定补回来，别让它一直挂在云端待接收。
+      await _relinkOwnCloud();
       cloud.pruneTombstones(store.ids);
       await cloud.commit();
       failure ??= await _pushDirty();
@@ -214,6 +247,37 @@ class SyncEngine extends ChangeNotifier {
     }
   }
 
+  // 云端有自己发的行、本地却没有绑定：按内容找回本地公告补上绑定
+  Future<void> _relinkOwnCloud() async {
+    final me = accountStore.memberId;
+    if (me.isEmpty) return;
+    final visible = groupStore.visibleIds.toSet();
+    var changed = false;
+    for (final entry in cloud.entries) {
+      final block = entry.block;
+      if (entry.deleted || block == null) continue;
+      if (entry.groupId.isNotEmpty && !visible.contains(entry.groupId)) {
+        continue;
+      }
+      if (entry.authorId != me) continue;
+      if (store.entryForRemote(entry.id, entry.groupId) != null) continue;
+      StoredBlock? match;
+      for (final local in store.allEntries) {
+        if (local.deleted || !isOwnBlock(local)) continue;
+        if (local.syncIds.containsKey(entry.groupId)) continue;
+        if (!local.block.sameContent(block)) continue;
+        match = local;
+        break;
+      }
+      if (match == null) continue;
+      match.syncIds[entry.groupId] = entry.id;
+      match.syncVersions[entry.groupId] = entry.version;
+      match.dirty = false;
+      changed = true;
+    }
+    if (changed) await store.commit();
+  }
+
   // ---------- 切换服务器 ----------
 
   Future<SwitchResult> switchServer(String url) async {
@@ -224,7 +288,9 @@ class SyncEngine extends ChangeNotifier {
       await api.health();
       await serverConfig.set(url);
       await store.resetSyncState();
+      await store.clearSyncBindings();
       cloud.clear();
+      await cloud.commit();
       groupStore.reset();
       return const SwitchResult();
     } catch (e) {
@@ -287,9 +353,12 @@ class SyncEngine extends ChangeNotifier {
     }
 
     for (final b in bindings) {
+      // 等图片上传期间这条群绑定可能被“修改同步范围”删掉了，别把它写回去
+      if (entry.syncIds[b.groupId] != b.remoteId) continue;
       var base = b.version;
       var done = false;
       for (var attempt = 0; attempt < 4 && !done; attempt++) {
+        if (entry.syncIds[b.groupId] != b.remoteId) break;
         final out = await api.putBlock(
           sent,
           remoteId: b.remoteId,
@@ -297,7 +366,9 @@ class SyncEngine extends ChangeNotifier {
           baseVersion: base,
           updatedAt: sentAt,
           updatedBy: entry.updatedBy,
+          originId: entry.originId,
         );
+        if (entry.syncIds[b.groupId] != b.remoteId) break;
         if (!out.conflict) {
           await store.markPushed(
             entry.block.id,
@@ -305,6 +376,7 @@ class SyncEngine extends ChangeNotifier {
             out.version,
             sent,
             sentAt,
+            clearDirty: false,
           );
           cloud.putRemote(
             RemoteBlock(
@@ -317,6 +389,7 @@ class SyncEngine extends ChangeNotifier {
               groupId: b.groupId,
               authorId: accountStore.memberId,
               author: accountStore.username,
+              originId: entry.originId,
             ),
           );
           done = true;
@@ -326,8 +399,10 @@ class SyncEngine extends ChangeNotifier {
         if (item == null) throw ApiException('同步失败');
         cloud.putRemote(item);
         if (item.deleted) {
-          base = item.version;
-          continue;
+          // 云端已经被删掉：保留本地内容，解除这个群的绑定，绝不把墓碑重新写活
+          await store.removeBinding(entry.block.id, b.groupId);
+          done = true;
+          break;
         }
         if (item.block != null && item.block!.sameContent(sent)) {
           await store.markPushed(
@@ -336,6 +411,7 @@ class SyncEngine extends ChangeNotifier {
             item.version,
             sent,
             sentAt,
+            clearDirty: false,
           );
           done = true;
           break;
@@ -344,6 +420,10 @@ class SyncEngine extends ChangeNotifier {
         base = item.version;
       }
       if (!done) throw ApiException('同步失败，请稍后重试');
+    }
+    // 所有群都推成功、且内容没在推送期间再变，才清 dirty；中途失败留给下一轮重试
+    if (entry.updatedAt == sentAt && entry.block.sameContent(sent)) {
+      entry.dirty = false;
     }
   }
 
@@ -356,33 +436,27 @@ class SyncEngine extends ChangeNotifier {
       var base = b.version;
       var done = false;
       for (var attempt = 0; attempt < 4 && !done; attempt++) {
-        try {
-          final out = await api.deleteBlock(
-            b.remoteId,
-            groupId: b.groupId,
-            baseVersion: base,
-            updatedAt: DateTime.now().millisecondsSinceEpoch,
-            updatedBy: store.deviceId,
-          );
-          if (!out.conflict) {
-            done = true;
-            break;
-          }
-          final item = out.item;
-          if (item == null || item.deleted) {
-            done = true;
-            break;
-          }
-          base = item.version;
-        } on ApiException catch (err) {
-          // 不是作者的旧数据：删不掉云端就不删，至少本地别卡住
-          if (err.status == 403) {
-            done = true;
-            break;
-          }
-          rethrow;
+        final out = await api.deleteBlock(
+          b.remoteId,
+          groupId: b.groupId,
+          baseVersion: base,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+          updatedBy: store.deviceId,
+        );
+        if (!out.conflict) {
+          done = true;
+          break;
         }
+        final item = out.item;
+        if (item != null && item.deleted) {
+          done = true;
+          break;
+        }
+        if (item == null) break;
+        base = item.version;
       }
+      // 没删成功就不能假装删掉了：保留绑定，下一轮还能重试
+      if (!done) throw ApiException('删除失败，请稍后重试');
       cloud.forget(b.remoteId);
       await store.removeBinding(entry.block.id, b.groupId);
     }
@@ -392,7 +466,10 @@ class SyncEngine extends ChangeNotifier {
   // ---------- 上云 / 同步范围 ----------
 
   // 把一条本地公告同步到这些群（已勾选但未绑定过的补建云端行，取消的删掉）
-  Future<void> setSyncGroups(String id, Set<String> groupIds) async {
+  Future<void> setSyncGroups(String id, Set<String> groupIds) =>
+      _locked(() => _setSyncGroups(id, groupIds));
+
+  Future<void> _setSyncGroups(String id, Set<String> groupIds) async {
     final e = store.entryOf(id);
     if (e == null) throw ApiException('公告不存在');
     if (groupIds.isEmpty) throw ApiException('至少选择一个群组');
@@ -458,7 +535,10 @@ class SyncEngine extends ChangeNotifier {
   }
 
   // 只删云端副本、本机保留：本机这条变成本地独有
-  Future<void> deleteCloudOnly(String id) async {
+  Future<void> deleteCloudOnly(String id) =>
+      _locked(() => _deleteCloudOnly(id));
+
+  Future<void> _deleteCloudOnly(String id) async {
     final e = store.entryOf(id);
     if (e == null) return;
     await _deleteAllRemote(e, removeLocal: false);
@@ -490,11 +570,15 @@ class SyncEngine extends ChangeNotifier {
   }
 
   // 两端都删：本机先留墓碑，推完再清掉；失败的墓碑下次同步继续删
-  Future<void> deleteBoth(String id) async {
+  Future<void> deleteBoth(String id) => _locked(() => _deleteBoth(id));
+
+  Future<void> _deleteBoth(String id) async {
     final e = store.entryOf(id);
     if (e == null) return;
     if (!e.uploaded) {
-      await deleteLocalOnly(id);
+      store.removeEntry(id);
+      await store.commit();
+      notifyListeners();
       return;
     }
     await store.delete(id);
@@ -527,6 +611,7 @@ class SyncEngine extends ChangeNotifier {
     final local = store.addLocalCopy(
       block,
       authorId: accountStore.memberId,
+      originId: entry.id,
     );
     await store.commit();
     try {
@@ -600,7 +685,8 @@ class SyncEngine extends ChangeNotifier {
     final entry = cloud.entryOf(id);
     if (entry != null) {
       final local = store.entryForRemote(entry.id, entry.groupId);
-      if (local != null) await store.removeBinding(local.block.id, entry.groupId);
+      if (local != null)
+        await store.removeBinding(local.block.id, entry.groupId);
     }
     cloud.forget(id);
     await store.commit();
@@ -611,7 +697,9 @@ class SyncEngine extends ChangeNotifier {
   // ---------- 编辑后 ----------
 
   // 同步修改：本机已更新，把内容推到所有已同步的群
-  Future<bool> pushEdit(String id) async {
+  Future<bool> pushEdit(String id) => _locked(() => _pushEdit(id));
+
+  Future<bool> _pushEdit(String id) async {
     final e = store.entryOf(id);
     if (e == null) return false;
     try {
@@ -627,7 +715,10 @@ class SyncEngine extends ChangeNotifier {
   }
 
   // 仅云端：本机内容另存为本地公告，云端用新内容
-  Future<void> editCloudOnly(String id, Block localBefore) async {
+  Future<void> editCloudOnly(String id, Block localBefore) =>
+      _locked(() => _editCloudOnly(id, localBefore));
+
+  Future<void> _editCloudOnly(String id, Block localBefore) async {
     final e = store.entryOf(id);
     if (e == null) return;
     await _pushEntry(e);
@@ -639,7 +730,9 @@ class SyncEngine extends ChangeNotifier {
   }
 
   // 仅本地：本机这份变成本地独有公告，云端保留旧内容
-  Future<void> editLocalOnly(String id) async {
+  Future<void> editLocalOnly(String id) => _locked(() => _editLocalOnly(id));
+
+  Future<void> _editLocalOnly(String id) async {
     final e = store.entryOf(id);
     if (e == null) return;
     e.syncIds.clear();
@@ -648,6 +741,130 @@ class SyncEngine extends ChangeNotifier {
     e.deleted = false;
     await store.commit();
     notifyListeners();
+  }
+
+  // ---------- 云端公告直接编辑（所有人都可以改/删别人上传的公告） ----------
+
+  Future<void> editCloudBlock(
+    Block block, {
+    required String remoteId,
+    required String groupId,
+    required int baseVersion,
+  }) => _locked(
+    () => _editCloudBlock(
+      block,
+      remoteId: remoteId,
+      groupId: groupId,
+      baseVersion: baseVersion,
+    ),
+  );
+
+  Future<void> _editCloudBlock(
+    Block block, {
+    required String remoteId,
+    required String groupId,
+    required int baseVersion,
+  }) async {
+    final invalid = validateBlock(block);
+    if (invalid != null) throw ApiException(invalid);
+    // 在线编辑新增的图片也要先传上去；已有的远端图片本地没有时自动跳过
+    try {
+      await _ensureImages(block);
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw ApiException('图片上传失败');
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var base = baseVersion;
+    for (var attempt = 0; attempt < 4; attempt++) {
+      final out = await api.putBlock(
+        block,
+        remoteId: remoteId,
+        groupId: groupId,
+        baseVersion: base,
+        updatedAt: now,
+        updatedBy: store.deviceId,
+      );
+      final item = out.item;
+      if (!out.conflict) {
+        if (item != null) await _adoptCloudEdit(item);
+        await store.commit();
+        await cloud.commit();
+        notifyListeners();
+        return;
+      }
+      if (item == null) throw ApiException('保存失败');
+      cloud.putRemote(item);
+      if (item.deleted) throw ApiException('这条公告已被删除');
+      if (item.block != null && item.block!.sameContent(block)) {
+        await _adoptCloudEdit(item);
+        await store.commit();
+        await cloud.commit();
+        notifyListeners();
+        return;
+      }
+      base = item.version;
+    }
+    throw ApiException('保存失败，请稍后重试');
+  }
+
+  Future<void> deleteCloudBlock({
+    required String remoteId,
+    required String groupId,
+    required int baseVersion,
+  }) => _locked(
+    () => _deleteCloudBlock(
+      remoteId: remoteId,
+      groupId: groupId,
+      baseVersion: baseVersion,
+    ),
+  );
+
+  Future<void> _deleteCloudBlock({
+    required String remoteId,
+    required String groupId,
+    required int baseVersion,
+  }) async {
+    var base = baseVersion;
+    for (var attempt = 0; attempt < 4; attempt++) {
+      final out = await api.deleteBlock(
+        remoteId,
+        groupId: groupId,
+        baseVersion: base,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+        updatedBy: store.deviceId,
+      );
+      if (!out.conflict) break;
+      final item = out.item;
+      if (item == null || item.deleted) {
+        if (item != null) cloud.putRemote(item);
+        break;
+      }
+      base = item.version;
+      if (attempt == 3) throw ApiException('删除失败，请稍后重试');
+    }
+    cloud.forget(remoteId);
+    final local = store.entryForRemote(remoteId, groupId);
+    if (local != null) {
+      await store.removeBinding(local.block.id, groupId);
+      if (local.syncIds.isEmpty) {
+        local.dirty = false;
+        local.deleted = false;
+        local.originId = '';
+      }
+    }
+    await store.commit();
+    await cloud.commit();
+    notifyListeners();
+  }
+
+  Future<void> _adoptCloudEdit(RemoteBlock item) async {
+    cloud.putRemote(item);
+    final local = store.entryForRemote(item.id, item.groupId);
+    if (local != null && item.block != null) {
+      store.adoptRemoteContent(local.block.id, item.groupId, item);
+    }
   }
 
   // ---------- 小工具 ----------

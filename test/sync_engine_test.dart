@@ -15,6 +15,8 @@ class _RetryApi extends Api {
   _RetryApi() : super('https://test.example');
 
   int calls = 0;
+  final List<String> origins = [];
+  List<RemoteBlock> pullItems = const [];
 
   @override
   Future<PullData> pull({
@@ -22,8 +24,8 @@ class _RetryApi extends Api {
     required int since,
     required String epoch,
   }) async {
-    return const PullData(
-      items: [],
+    return PullData(
+      items: pullItems,
       rev: 0,
       epoch: '',
       full: true,
@@ -39,8 +41,10 @@ class _RetryApi extends Api {
     required int baseVersion,
     required int updatedAt,
     required String updatedBy,
+    String originId = '',
   }) async {
     calls++;
+    origins.add(originId);
     if (calls == 1) {
       return PutOutcome(
         conflict: true,
@@ -76,8 +80,23 @@ class _RetryApi extends Api {
         groupId: groupId,
         authorId: 'yyn',
         author: '测试',
+        originId: originId,
       ),
     );
+  }
+
+  final List<String> deletes = [];
+
+  @override
+  Future<DeleteOutcome> deleteBlock(
+    String id, {
+    required String groupId,
+    required int baseVersion,
+    required int updatedAt,
+    required String updatedBy,
+  }) async {
+    deletes.add(id);
+    return DeleteOutcome(conflict: false, version: baseVersion + 1);
   }
 }
 
@@ -100,6 +119,13 @@ void main() {
           'id': 'public',
           'name': '公共群组',
           'kind': 'public',
+          'role': 'member',
+          'visible': true,
+        },
+        {
+          'id': 'g609',
+          'name': '609',
+          'kind': 'custom',
           'role': 'member',
           'visible': true,
         },
@@ -165,5 +191,113 @@ void main() {
 
     expect(api.calls, 0);
     expect(store.entryOf(block.id)!.dirty, isFalse);
+  });
+
+  test('转存到寝室群后只显示寝室群那条，并把来源 id 传给服务端', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-sync-transfer-');
+    addTearDown(() => dir.delete(recursive: true));
+
+    final store = BoardStore(file: File('${dir.path}/board.json'));
+    await store.load();
+    final cloud = CloudStore(file: File('${dir.path}/cloud.json'));
+    await cloud.load();
+
+    final source = RemoteBlock(
+      id: 'pub1',
+      block: Block(
+        id: 'pub1',
+        title: '公共群的公告',
+        body: '',
+        times: const [BlockTime(start: 3000)],
+      ),
+      version: 1,
+      updatedAt: 100,
+      updatedBy: 'srv',
+      deleted: false,
+      groupId: 'public',
+      authorId: 'other',
+      author: '别人',
+    );
+    cloud.putRemote(source);
+    final api = _RetryApi();
+    final engine = SyncEngine(store: store, api: api, cloud: cloud);
+
+    expect(engine.cloudItems.single.id, 'pub1');
+    await engine.adoptTransfer(engine.cloudItems.single, 'g609');
+
+    expect(api.origins, isNotEmpty);
+    expect(api.origins, everyElement('pub1'));
+    expect(engine.cloudItems, isEmpty);
+    expect(store.blocks.single.title, '公共群的公告');
+    final entry = store.entryOf(store.blocks.single.id)!;
+    expect(entry.groups, {'g609'});
+    expect(entry.originId, 'pub1');
+  });
+
+  test('修改同步范围会删掉旧群的云端行，本机公告不会变成云端待接收', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-sync-scope-');
+    addTearDown(() => dir.delete(recursive: true));
+
+    final store = BoardStore(file: File('${dir.path}/board.json'));
+    await store.load();
+    final cloud = CloudStore(file: File('${dir.path}/cloud.json'));
+    await cloud.load();
+
+    final block = await store.create(
+      title: '要换群',
+      body: '',
+      times: const [BlockTime(start: 1000)],
+    );
+    await store.setBinding(block.id, 'public', 'r1', 1);
+    final api = _RetryApi();
+    final engine = SyncEngine(store: store, api: api, cloud: cloud);
+
+    await engine.setSyncGroups(block.id, {'g609'});
+
+    expect(api.deletes, ['r1']);
+    final entry = store.entryOf(block.id)!;
+    expect(entry.groups, {'g609'});
+    expect(entry.uploaded, isTrue);
+    expect(entry.dirty, isFalse);
+    // 自己同步出去的公告不会出现在云端待接收列表里
+    expect(engine.cloudItems, isEmpty);
+  });
+
+  test('本地绑定丢了但云端还有自己的行：按内容补回绑定，不再游离', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-sync-relink-');
+    addTearDown(() => dir.delete(recursive: true));
+
+    final store = BoardStore(file: File('${dir.path}/board.json'));
+    await store.load();
+    final cloud = CloudStore(file: File('${dir.path}/cloud.json'));
+    await cloud.load();
+
+    final block = await store.create(
+      title: '丢了绑定',
+      body: '',
+      times: const [BlockTime(start: 1000)],
+    );
+    final remote = RemoteBlock(
+      id: 'r9',
+      block: block,
+      version: 3,
+      updatedAt: 100,
+      updatedBy: 'srv',
+      deleted: false,
+      groupId: 'public',
+      authorId: 'yyn',
+      author: '测试',
+    );
+    cloud.putRemote(remote);
+    final api = _RetryApi()..pullItems = [remote];
+    final engine = SyncEngine(store: store, api: api, cloud: cloud);
+
+    await engine.sync();
+
+    final entry = store.entryOf(block.id)!;
+    expect(entry.uploaded, isTrue);
+    expect(entry.groups, {'public'});
+    expect(entry.versionFor('public'), 3);
+    expect(engine.cloudItems, isEmpty);
   });
 }

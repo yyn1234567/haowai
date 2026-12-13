@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter, PathMetric;
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -56,7 +57,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   int _serverOffset = 0;
 
   // 本机版本号
-  String _version = '2.0.1';
+  String _version = '2.0.2';
   String? _skippedVersion;
   bool _checkingUpdate = false;
   bool _booted = false;
@@ -90,7 +91,13 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   bool _creating = false;
 
   // 第一次打开 App 的标题引导（2.0.1 起从登录后移到第一次启动）
-  bool _guide = !accountStore.guideSeen;
+  // 截图调样式时可加 --dart-define=FORCE_GUIDE=true 强制每次都显示
+  bool _guide =
+      !accountStore.guideSeen || const bool.fromEnvironment('FORCE_GUIDE');
+
+  // 引导箭头的落点要用真实布局位置：标题和 AppBar 各挂一个 key
+  final GlobalKey _titleKey = GlobalKey();
+  bool _guideMeasured = false;
 
   @override
   void initState() {
@@ -211,7 +218,10 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
         SnackBar(
           content: const Text('日历权限被关闭'),
           duration: const Duration(seconds: 6),
-          action: SnackBarAction(label: '前往开启', onPressed: _openCalendarSettings),
+          action: SnackBarAction(
+            label: '前往开启',
+            onPressed: _openCalendarSettings,
+          ),
         ),
       );
       return;
@@ -486,6 +496,8 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       _setStatus(AppStatus.offline, autoClear: false);
       return;
     }
+    // 同步进行中再进来一次：不要把“没执行”当成“成功”并清掉失败退避
+    if (syncEngine.syncing) return;
     if (!silent) _setStatus(AppStatus.connecting, autoClear: false);
     await syncEngine.sync();
     if (!mounted) return;
@@ -582,8 +594,8 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
         ),
       );
       if (changed == true && mounted) {
-        // 本地保存已经完成，这里只是尽快把已同步公告的改动推上去
-        unawaited(_sync());
+        // 新建的本地公告不上云；只有改到已同步公告时才尽快推上去
+        if (block != null) unawaited(_sync());
       }
     } finally {
       _creating = false;
@@ -600,7 +612,9 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
           nowSec: _nowSec,
           completed: _completed.contains(block.id),
           onToggleCompleted: (v) => _setCompleted(block.id, v),
-          onOpenSyncScope: entry == null ? null : () => _openSyncScope(block.id),
+          onOpenSyncScope: entry == null
+              ? null
+              : () => _openSyncScope(block.id),
         ),
       ),
     );
@@ -616,21 +630,42 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       return;
     }
     final current = syncEngine.syncGroupsOf(id);
-    final selected = current.isEmpty
-        ? syncScopePrefs.defaults(groups)
-        : current;
+    // 只看这台设备当前认识的群：换设备/群列表没刷新时，别把看不见的绑定一起删掉
+    final valid = {for (final g in groups) g.id};
+    final visibleCurrent = current.where(valid.contains).toSet();
+    // 已经在云端的：先展示当前同步范围，可加可减
+    if (visibleCurrent.isNotEmpty) {
+      final picked = await showSyncStatusDialog(
+        context,
+        groups: groups,
+        selected: visibleCurrent,
+      );
+      if (picked == null || !mounted) return;
+      if (setEquals(picked, visibleCurrent)) return;
+      try {
+        await syncEngine.setSyncGroups(id, picked);
+        await syncScopePrefs.save(picked);
+        if (mounted) _snack('同步范围已更新');
+      } on ApiException catch (e) {
+        _snack(e.message);
+      } catch (e) {
+        _snack('$e');
+      }
+      return;
+    }
+    final selected = syncScopePrefs.defaults(groups);
     final picked = await showSyncScopeDialog(
       context,
-      title: current.isEmpty ? '同步公告' : '修改同步范围',
+      title: '同步公告',
       groups: groups,
       selected: selected,
-      confirmLabel: current.isEmpty ? '同步' : '确定',
+      confirmLabel: '同步',
     );
     if (picked == null || !mounted) return;
     try {
       await syncEngine.setSyncGroups(id, picked);
       await syncScopePrefs.save(picked);
-      if (mounted) _snack(current.isEmpty ? '已同步' : '已更新同步范围');
+      if (mounted) _snack('已同步');
     } on ApiException catch (e) {
       _snack(e.message);
     } catch (e) {
@@ -647,6 +682,12 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     } on ApiException catch (e) {
       if (mounted) _snack(e.message);
     } catch (_) {}
+  }
+
+  Future<void> _dismissGuide() async {
+    if (!_guide) return;
+    setState(() => _guide = false);
+    await accountStore.markGuideSeen();
   }
 
   Future<void> _openTitle() async {
@@ -707,6 +748,34 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       return;
     }
     await syncEngine.adopt(item.id);
+  }
+
+  // 云端公告在线编辑：所有人都有权限，直接改服务端那一条
+  Future<void> _editCloudItem(CloudItem item) async {
+    final block = item.block;
+    if (block == null) {
+      _snack('这条公告已被删除');
+      return;
+    }
+    final groupId = item.entry.groupId;
+    final entry = boardStore.entryOf(block.id);
+    final known = entry?.versionFor(groupId) ?? 0;
+    var version = item.entry.version;
+    if (known > version) version = known;
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => EditPage(
+          api: _api,
+          block: block,
+          cloud: CloudEditTarget(
+            remoteId: item.entry.id,
+            groupId: groupId,
+            version: version,
+          ),
+        ),
+      ),
+    );
+    if (changed == true && mounted) setState(() {});
   }
 
   Future<void> _openCloudPreview(CloudItem item) async {
@@ -778,6 +847,9 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
           nowSec: _nowSec,
           readOnly: true,
           actions: actions,
+          onEdit: item.tag == CloudTag.removed
+              ? null
+              : () => _editCloudItem(item),
         ),
       ),
     );
@@ -787,7 +859,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   Future<void> _openHidden() async {
     await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const HiddenPage()),
+      MaterialPageRoute(builder: (_) => HiddenPage(onOpen: _openCloudPreview)),
     );
     if (mounted) setState(() {});
   }
@@ -814,11 +886,15 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
             title: GestureDetector(
               onTap: _openTitle,
               behavior: HitTestBehavior.opaque,
-              child: const Padding(
-                padding: EdgeInsets.symmetric(vertical: 8),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Text(
                   '号外',
-                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+                  key: _titleKey,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ),
@@ -854,7 +930,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
                         nowSec: _nowSec,
                         onRefresh: () => _sync(),
                         onOpen: _openCloudPreview,
-                        onOpenHidden: _openHidden,
                         hiddenIds: hiddenStore.ids,
                         groupNameOf: groupStore.nameOf,
                         conflicts: boardStore.conflicts,
@@ -876,61 +951,131 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
                     child: const Icon(Icons.add, size: 30),
                   ),
                 )
-              : null,
+              : Padding(
+                  // 和“添加公告”同尺寸，但用低对比度的背景色，不抢主操作
+                  padding: const EdgeInsets.only(right: 6, bottom: 8),
+                  child: FloatingActionButton(
+                    onPressed: () {
+                      unawaited(HapticFeedback.lightImpact());
+                      _openHidden();
+                    },
+                    backgroundColor: AppColors.of(context).imagePlaceholder,
+                    foregroundColor: AppColors.of(context).meta,
+                    elevation: 0,
+                    shape: const CircleBorder(),
+                    child: const Text(
+                      '隐',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
         ),
         if (_guide) _buildGuide(context),
       ],
     );
   }
 
-  // 第一次打开 App 的引导：只模糊标题以下的正文，曲虚线指向标题
+  // 第一次打开 App 的标题引导：正文虚化，蓝色曲虚线指到标题；点标题以外随手关掉。
   Widget _buildGuide(BuildContext context) {
     final colors = AppColors.of(context);
     final media = MediaQuery.of(context);
-    final width = media.size.width;
-    final bodyTop = media.padding.top + kToolbarHeight;
-    final start = Offset(width * 0.62, bodyTop + 180);
-    final end = Offset(96, media.padding.top + 40);
+    final titleBox = _titleKey.currentContext?.findRenderObject() as RenderBox?;
+    final titleRect = titleBox != null && titleBox.hasSize
+        ? titleBox.localToGlobal(Offset.zero) & titleBox.size
+        : Rect.fromLTWH(
+            media.padding.left + 20,
+            media.padding.top + 14,
+            60,
+            kToolbarHeight - 28,
+          );
+    // 提示文字放在标题右下方，虚线从文字左侧绕上去勾住标题
+    final labelLeft = math.min(
+      media.size.width - 150,
+      math.max(titleRect.right + 84, media.size.width * 0.3),
+    );
+    final labelTop = titleRect.bottom + 42;
+    // 标题以下（含切换栏）都虚化，标题本身保持清晰
+    final blurTop = titleRect.bottom + 10;
+    final start = Offset(labelLeft - 10, labelTop + 9);
+    final end = Offset(titleRect.right + 4, titleRect.bottom - 4);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_guideMeasured && mounted && _guide) {
+        setState(() => _guideMeasured = true);
+      }
+    });
     return Positioned.fill(
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: _openTitle,
-        child: Stack(
-          children: [
-            Positioned.fill(
-              top: bodyTop,
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 4, sigmaY: 4),
-                child: ColoredBox(color: Colors.black.withValues(alpha: 0.08)),
-              ),
-            ),
-            Positioned.fill(
-              child: IgnorePointer(
-                child: CustomPaint(
-                  painter: _GuideArrowPainter(
-                    start: start,
-                    end: end,
-                    color: colors.primaryButton,
+      child: Stack(
+        children: [
+          // 只虚化标题以下的正文，标题本身保持清晰
+          Positioned(
+            left: 0,
+            right: 0,
+            top: blurTop,
+            bottom: 0,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _dismissGuide,
+              child: ClipRect(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
+                  child: ColoredBox(
+                    color: Colors.black.withValues(alpha: 0.18),
                   ),
                 ),
               ),
             ),
-            Positioned(
-              left: start.dx - 8,
-              top: start.dy + 18,
-              child: IgnorePointer(
-                child: Text(
-                  '点这里进入个人中心',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: colors.primaryButton,
-                  ),
+          ),
+          // 标题以外的顶部区域（状态徽标等）也算“其他地方”
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            height: blurTop,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _dismissGuide,
+              child: const ColoredBox(color: Colors.transparent),
+            ),
+          ),
+          Positioned.fromRect(
+            rect: titleRect.inflate(10),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _openTitle,
+              child: const ColoredBox(color: Colors.transparent),
+            ),
+          ),
+          Positioned.fill(
+            child: IgnorePointer(
+              child: CustomPaint(
+                painter: _GuideArrowPainter(
+                  start: start,
+                  end: end,
+                  color: colors.primaryButton,
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+          Positioned(
+            left: start.dx + 4,
+            top: start.dy - 9,
+            child: IgnorePointer(
+              child: Text(
+                '从此打开设置哦',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  height: 1.2,
+                  color: colors.primaryButton,
+                  decoration: TextDecoration.none,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -987,6 +1132,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
               phase: b.phaseAt(now),
               completed: _completed.contains(b.id),
               pinned: reminderStore.isPinned(b.id),
+              uploaded: boardStore.entryOf(b.id)?.uploaded ?? false,
               nowSec: now,
               api: _api,
               last: i == display.length - 1,
@@ -1214,6 +1360,7 @@ class _BlockItem extends StatelessWidget {
     required this.phase,
     required this.completed,
     required this.pinned,
+    required this.uploaded,
     required this.nowSec,
     required this.api,
     required this.last,
@@ -1224,6 +1371,7 @@ class _BlockItem extends StatelessWidget {
   final BlockPhase phase;
   final bool completed;
   final bool pinned;
+  final bool uploaded;
   final int nowSec;
   final Api api;
   final bool last;
@@ -1376,23 +1524,55 @@ class _BlockItem extends StatelessWidget {
                       ),
                     ],
                     const SizedBox(height: 10),
-                    Text.rich(
-                      TextSpan(
-                        children: [
-                          TextSpan(
-                            text: '${time.label}  ',
-                            style: TextStyle(fontSize: 12, color: metaColor),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Text.rich(
+                            TextSpan(
+                              children: [
+                                TextSpan(
+                                  text: '${time.label}  ',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: metaColor,
+                                  ),
+                                ),
+                                TextSpan(
+                                  text: formatListTime(block, nowSec),
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                    color: timeColor,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                          TextSpan(
-                            text: formatListTime(block, nowSec),
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                              color: timeColor,
+                        ),
+                        // 断云 = 只在本机、还没上云；对勾 = 云端已有这条
+                        if (!uploaded) ...[
+                          const SizedBox(width: 6),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Icon(
+                              Icons.cloud_off_outlined,
+                              size: 13,
+                              color: metaColor,
+                            ),
+                          ),
+                        ] else ...[
+                          const SizedBox(width: 6),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Icon(
+                              Icons.check_rounded,
+                              size: 13,
+                              color: colors.ongoingFg.withValues(alpha: 0.8),
                             ),
                           ),
                         ],
-                      ),
+                      ],
                     ),
                   ],
                 ),
@@ -1414,8 +1594,7 @@ class _BlockItem extends StatelessWidget {
               ),
           ],
         ),
-        if (!last)
-          Divider(height: 1, thickness: 1, indent: 20, endIndent: 20),
+        if (!last) Divider(height: 1, thickness: 1, indent: 20, endIndent: 20),
       ],
     );
   }
@@ -1517,7 +1696,7 @@ class _BodyPreview extends StatelessWidget {
   }
 }
 
-// 引导用的曲虚线：从屏幕中间指向左上角标题，末端带箭头
+// 引导用的曲虚线：从提示文字左侧弯到标题右侧，末端箭头指向标题
 class _GuideArrowPainter extends CustomPainter {
   const _GuideArrowPainter({
     required this.start,
@@ -1531,38 +1710,33 @@ class _GuideArrowPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // 先横着离开文字，再弯上去勾住标题；Control 点让线尾从下方贴近标题
+    final control = Offset(start.dx - 46, start.dy + 14);
     final path = Path()
       ..moveTo(start.dx, start.dy)
-      ..cubicTo(
-        start.dx - 90,
-        start.dy - 170,
-        end.dx + 150,
-        end.dy + 180,
-        end.dx,
-        end.dy,
-      );
+      ..quadraticBezierTo(control.dx, control.dy, end.dx + 1, end.dy + 7);
     final paint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.4
+      ..strokeWidth = 2.2
       ..strokeCap = StrokeCap.round;
     PathMetric? last;
     for (final metric in path.computeMetrics()) {
       last = metric;
       var distance = 0.0;
       while (distance < metric.length) {
-        final next = math.min(distance + 8, metric.length);
+        final next = math.min(distance + 7, metric.length);
         canvas.drawPath(metric.extractPath(distance, next), paint);
         distance = next + 6;
       }
     }
-    final tangent = last?.getTangentForOffset(last.length);
+    final tangent = last?.getTangentForOffset(math.max(0, last.length - 0.1));
     final direction = tangent == null || tangent.vector.distance == 0
-        ? math.pi / 2
+        ? -math.pi / 2
         : math.atan2(tangent.vector.dy, tangent.vector.dx);
     for (final sign in const [-1.0, 1.0]) {
-      final angle = direction + math.pi + sign * 0.55;
-      final wing = end + Offset(math.cos(angle), math.sin(angle)) * 14;
+      final angle = direction + math.pi + sign * 0.5;
+      final wing = end + Offset(math.cos(angle), math.sin(angle)) * 11;
       canvas.drawLine(end, wing, paint);
     }
   }

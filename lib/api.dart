@@ -26,9 +26,12 @@ String _imageContentType(String name) {
 
 // 接口异常。status 是 HTTP 状态码，401 时用来判断要不要重新登录
 class ApiException implements Exception {
-  ApiException(this.message, {this.status});
+  ApiException(this.message, {this.status, this.data});
   final String message;
   final int? status;
+
+  // 服务端返回的原始 JSON（部分错误带 code / old_username 等结构化信息）
+  final Map<String, dynamic>? data;
 
   @override
   String toString() => message;
@@ -193,7 +196,11 @@ class Api {
     final msg = (data is Map && data['error'] is String)
         ? data['error'] as String
         : '请求失败（${r.statusCode}）';
-    throw ApiException(msg, status: r.statusCode);
+    throw ApiException(
+      msg,
+      status: r.statusCode,
+      data: data is Map ? Map<String, dynamic>.from(data) : null,
+    );
   }
 
   bool _ok(http.Response r) => r.statusCode >= 200 && r.statusCode < 300;
@@ -202,6 +209,10 @@ class Api {
     Future<http.Response> Function() f, {
     Duration timeout = _timeout,
   }) async {
+    // 没有注入 APP_KEY 的包，服务端对每个请求都只会回“未授权”
+    if (kAppKey.trim().isEmpty) {
+      throw ApiException('安装包缺少访问密钥，请重新安装');
+    }
     try {
       return await f().timeout(timeout);
     } on TimeoutException {
@@ -409,6 +420,7 @@ class Api {
     required int baseVersion,
     required int updatedAt,
     required String updatedBy,
+    String originId = '',
   }) async {
     final body = <String, dynamic>{
       ...block.toJson(),
@@ -416,6 +428,7 @@ class Api {
       'base_version': baseVersion,
       'updated_at': updatedAt,
       'updated_by': updatedBy,
+      if (originId.isNotEmpty) 'origin_id': originId,
     };
     final r = await _send(
       () => _client.put(
