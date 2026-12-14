@@ -1,7 +1,7 @@
 name: haowai
 description: "号外 · 寝室公告"
 publish_to: 'none'
-version: 2.0.2+31
+version: 2.0.3+32
 
 environment:
   sdk: ^3.14.0
@@ -27,4 +27,3 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icon.png
-

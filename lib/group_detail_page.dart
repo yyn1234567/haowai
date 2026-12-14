@@ -4,11 +4,11 @@ import 'account.dart';
 import 'api.dart';
 import 'app_dialog.dart';
 import 'groups.dart';
+import 'invite_dialog.dart';
 import 'theme.dart';
 import 'ui.dart';
 
-// 群组详情：名字/人数/识别码/群主/屏蔽开关/解散退群/成员名单。
-// 公共群组只显示名字、人数和屏蔽开关。
+// 群组详情：标题、解散/退出、成员；公共群组保留屏蔽开关。
 class GroupDetailPage extends StatefulWidget {
   const GroupDetailPage({super.key, required this.groupId});
 
@@ -20,6 +20,7 @@ class GroupDetailPage extends StatefulWidget {
 
 class _GroupDetailPageState extends State<GroupDetailPage> {
   bool _busy = false;
+  final Set<String> _removing = {};
 
   @override
   void initState() {
@@ -76,6 +77,28 @@ class _GroupDetailPageState extends State<GroupDetailPage> {
     }
   }
 
+  Future<void> _removeMember(GroupInfo g, GroupMember member) async {
+    if (_removing.contains(member.id)) return;
+    final ok = await showAppConfirm(
+      context,
+      title: '移除这个成员？',
+      message: member.username.isEmpty ? null : member.username,
+      confirmLabel: '移除',
+      destructive: true,
+    );
+    if (!ok || !mounted) return;
+    setState(() => _removing.add(member.id));
+    try {
+      await groupStore.removeMember(g.id, member.id);
+    } on ApiException catch (e) {
+      _snack(e.message);
+    } catch (e) {
+      _snack('$e');
+    } finally {
+      if (mounted) setState(() => _removing.remove(member.id));
+    }
+  }
+
   void _snack(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -107,9 +130,8 @@ class _GroupDetailPageState extends State<GroupDetailPage> {
                     AppSpace.l,
                   ),
                   child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      Flexible(
+                      Expanded(
                         child: Text(
                           g.isPublic ? '公共群组' : g.name,
                           maxLines: 1,
@@ -121,114 +143,152 @@ class _GroupDetailPageState extends State<GroupDetailPage> {
                           ),
                         ),
                       ),
-                      if (g.isOwner) ...[
-                        const SizedBox(width: 8),
-                        Text(
-                          '我创建的',
-                          style: TextStyle(fontSize: 12, color: colors.meta),
-                        ),
-                      ],
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
                       Text(
                         '${g.members} 人',
                         style: TextStyle(fontSize: 13, color: colors.meta),
                       ),
+                      if (!g.isPublic) ...[
+                        const SizedBox(width: 8),
+                        TextButton(
+                          onPressed: _busy ? null : () => _leaveOrDissolve(g),
+                          style: TextButton.styleFrom(
+                            foregroundColor: colors.danger,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: _busy
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : Text(g.isOwner ? '解散群组' : '退出群组'),
+                        ),
+                      ],
                     ],
                   ),
                 ),
-                if (!g.isPublic && g.isOwner)
-                  _line(
-                    context,
-                    '识别码',
-                    Text(
-                      g.code,
-                      style: TextStyle(
-                        fontSize: 16,
-                        letterSpacing: 2,
-                        fontWeight: FontWeight.w600,
-                        color: colors.title,
-                      ),
-                    ),
-                  ),
-                if (!g.isPublic && !g.isOwner)
-                  _line(
-                    context,
-                    '群主',
-                    Text(
-                      g.creator.isEmpty ? '—' : g.creator,
-                      style: TextStyle(fontSize: 15, color: colors.body),
-                    ),
-                  ),
-                SwitchListTile(
-                  title: const Text('屏蔽'),
-                  value: !g.visible,
-                  onChanged: (blocked) => _setVisible(g, !blocked),
-                ),
-                if (!g.isPublic)
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: AppSpace.gutter),
-                      child: TextButton(
-                        onPressed: _busy ? null : () => _leaveOrDissolve(g),
-                        style: TextButton.styleFrom(
-                          foregroundColor: colors.danger,
-                        ),
-                        child: _busy
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : Text(g.isOwner ? '解散群组' : '退出群组'),
-                      ),
-                    ),
+                if (g.isPublic)
+                  SwitchListTile(
+                    title: const Text('屏蔽'),
+                    value: !g.visible,
+                    onChanged: (blocked) => _setVisible(g, !blocked),
                   ),
                 if (!g.isPublic) ...[
-                  const SizedBox(height: AppSpace.m),
-                  const SectionHeader('成员'),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(
                       AppSpace.gutter,
-                      0,
+                      AppSpace.s,
                       AppSpace.gutter,
-                      0,
+                      AppSpace.xs,
                     ),
-                    child: Text(
-                      g.memberNames.isEmpty ? '—' : g.memberNames.join('，'),
-                      style: TextStyle(
-                        fontSize: 15,
-                        height: 1.7,
-                        color: colors.body,
-                      ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '成员',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 0.5,
+                              color: colors.meta,
+                            ),
+                          ),
+                        ),
+                        if (g.isOwner)
+                          IconButton(
+                            tooltip: '邀请成员',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints.tightFor(
+                              width: 32,
+                              height: 32,
+                            ),
+                            onPressed: () =>
+                                showGroupInvitePage(context, group: g),
+                            icon: Icon(Icons.add, size: 20, color: colors.meta),
+                          ),
+                      ],
                     ),
                   ),
+                  if (g.memberList.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        AppSpace.gutter,
+                        8,
+                        AppSpace.gutter,
+                        8,
+                      ),
+                      child: Text(
+                        g.memberNames.isEmpty ? '—' : g.memberNames.join('，'),
+                        style: TextStyle(
+                          fontSize: 15,
+                          height: 1.7,
+                          color: colors.body,
+                        ),
+                      ),
+                    )
+                  else
+                    for (final m in g.memberList)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          AppSpace.gutter,
+                          8,
+                          AppSpace.gutter - 6,
+                          8,
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                m.username.isEmpty ? '未注册' : m.username,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  height: 1.4,
+                                  color: colors.body,
+                                ),
+                              ),
+                            ),
+                            if (g.isOwner && !m.isOwner)
+                              SizedBox(
+                                width: 32,
+                                height: 36,
+                                child: IconButton(
+                                  tooltip: '移除成员',
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 32,
+                                    height: 36,
+                                  ),
+                                  onPressed: _removing.contains(m.id)
+                                      ? null
+                                      : () => _removeMember(g, m),
+                                  icon: _removing.contains(m.id)
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : Icon(
+                                          Icons.remove,
+                                          size: 20,
+                                          color: colors.meta,
+                                        ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
                 ],
               ],
             ),
-    );
-  }
-
-  Widget _line(BuildContext context, String label, Widget value) {
-    final colors = AppColors.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpace.gutter,
-        vertical: 10,
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              style: TextStyle(fontSize: 15, color: colors.body),
-            ),
-          ),
-          value,
-        ],
-      ),
     );
   }
 }

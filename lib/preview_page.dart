@@ -13,7 +13,6 @@ import 'model.dart';
 import 'native.dart';
 import 'reminder.dart';
 import 'reminder_ui.dart';
-import 'sync_engine.dart';
 import 'theme.dart';
 import 'time_display.dart';
 
@@ -68,18 +67,13 @@ class _PreviewPageState extends State<PreviewPage> {
   bool _editing = false;
   bool _toggling = false;
   bool _actionBusy = false;
+  bool _scopeBusy = false;
   late bool _completed;
 
   bool _pinned = false;
   late final int _openedAtMs;
 
   StoredBlock? get _entry => boardStore.entryOf(widget.block.id);
-
-  // 自己发的（含本机新建）才能编辑、删除、调整同步
-  bool get _mine {
-    final entry = _entry;
-    return entry == null || isOwnBlock(entry);
-  }
 
   @override
   void initState() {
@@ -114,7 +108,7 @@ class _PreviewPageState extends State<PreviewPage> {
   }
 
   Future<void> _edit() async {
-    if (_editing || !_mine) return;
+    if (_editing) return;
     setState(() => _editing = true);
     final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
@@ -152,14 +146,13 @@ class _PreviewPageState extends State<PreviewPage> {
     }
   }
 
-  // 别人的公告只能删本地这一份
-  Future<void> _deleteLocal() async {
+  Future<void> _openSyncScope() async {
+    if (_scopeBusy || widget.onOpenSyncScope == null) return;
+    setState(() => _scopeBusy = true);
     try {
-      await syncEngine.deleteLocalOnly(widget.block.id);
-      if (!mounted) return;
-      Navigator.of(context).pop(true);
-    } catch (e) {
-      _snack('删除失败：$e');
+      await widget.onOpenSyncScope!();
+    } finally {
+      if (mounted) setState(() => _scopeBusy = false);
     }
   }
 
@@ -301,7 +294,7 @@ class _PreviewPageState extends State<PreviewPage> {
     final entry = _entry;
     final online = accountStore.online;
     final canSync =
-        !widget.readOnly && _mine && online && widget.onOpenSyncScope != null;
+        !widget.readOnly && online && widget.onOpenSyncScope != null;
     final synced = entry != null && entry.uploaded;
 
     return Scaffold(
@@ -323,11 +316,19 @@ class _PreviewPageState extends State<PreviewPage> {
           if (canSync)
             IconButton(
               tooltip: synced ? '修改同步范围' : '同步公告',
-              onPressed: () => widget.onOpenSyncScope?.call(),
-              icon: Icon(
-                synced ? Icons.settings_outlined : Icons.cloud_upload_outlined,
-                size: 21,
-              ),
+              onPressed: _scopeBusy ? null : _openSyncScope,
+              icon: _scopeBusy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(
+                      synced
+                          ? Icons.settings_outlined
+                          : Icons.cloud_upload_outlined,
+                      size: 21,
+                    ),
             ),
           if (!widget.readOnly)
             IconButton(
@@ -386,13 +387,6 @@ class _PreviewPageState extends State<PreviewPage> {
                 ],
               ],
             ),
-            if (!_mine && !widget.readOnly) ...[
-              const SizedBox(height: 8),
-              Text(
-                '其他人发布的公告，本机只读',
-                style: TextStyle(fontSize: 12, color: colors.meta),
-              ),
-            ],
             if (block.body.isNotEmpty) ...[
               const SizedBox(height: 20),
               SelectionArea(
@@ -434,7 +428,7 @@ class _PreviewPageState extends State<PreviewPage> {
               openedAtMs: _openedAtMs,
               reminders: reminderStore.remindersOf(block.id),
               pinned: _pinned,
-              readOnly: widget.readOnly || !_mine,
+              readOnly: widget.readOnly,
               onRemind: _openReminder,
             ),
             const SizedBox(height: 56),
@@ -484,44 +478,26 @@ class _PreviewPageState extends State<PreviewPage> {
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: _mine
-                          ? FilledButton(
-                              onPressed: _editing ? null : _edit,
-                              style: FilledButton.styleFrom(
-                                backgroundColor: colors.primaryButton,
-                                foregroundColor: colors.primaryButtonFg,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
+                      child: FilledButton(
+                        onPressed: _editing ? null : _edit,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: colors.primaryButton,
+                          foregroundColor: colors.primaryButtonFg,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        child: _editing
+                            ? SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: colors.primaryButtonFg,
                                 ),
-                              ),
-                              child: _editing
-                                  ? SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: colors.primaryButtonFg,
-                                      ),
-                                    )
-                                  : const Text(
-                                      '编辑',
-                                      style: TextStyle(fontSize: 16),
-                                    ),
-                            )
-                          : OutlinedButton(
-                              onPressed: _actionBusy ? null : _deleteLocal,
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: colors.danger,
-                                side: BorderSide(color: colors.divider),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                              child: const Text(
-                                '删除本地',
-                                style: TextStyle(fontSize: 16),
-                              ),
-                            ),
+                              )
+                            : const Text('编辑', style: TextStyle(fontSize: 16)),
+                      ),
                     ),
                   ],
                 ),

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'account.dart';
@@ -6,7 +8,7 @@ import 'groups.dart';
 import 'theme.dart';
 import 'ui.dart';
 
-// 加入申请：收到的申请 + 我发出的申请，不分块，一条条排下来。
+// 消息中心：群邀请、邀请结果通知和旧的入群申请都统一放在这里
 class ApplicationsPage extends StatefulWidget {
   const ApplicationsPage({super.key});
 
@@ -21,7 +23,7 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
   void initState() {
     super.initState();
     groupStore.addListener(_refresh);
-    if (accountStore.online) groupStore.load(force: true);
+    if (accountStore.online) unawaited(_reload());
   }
 
   @override
@@ -34,11 +36,19 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _reload() async {
+    try {
+      await groupStore.load(force: true);
+      await groupStore.markMessagesRead();
+    } catch (_) {}
+  }
+
   Future<void> _act(Future<void> Function() run) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
       await run();
+      await groupStore.markMessagesRead();
     } on ApiException catch (e) {
       _snack(e.message);
     } catch (e) {
@@ -58,10 +68,39 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final incoming = groupStore.incoming;
-    final pending = groupStore.pending;
     final rows = <Widget>[
-      for (final r in incoming)
+      for (final invite in groupStore.invites)
+        ListTile(
+          title: Text('${invite.inviter}邀请你加入群组${invite.groupName}'),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextButton(
+                onPressed: _busy
+                    ? null
+                    : () => _act(
+                        () => groupStore.respondInvite(
+                          invite.groupId,
+                          accept: false,
+                        ),
+                      ),
+                child: const Text('拒绝'),
+              ),
+              FilledButton(
+                onPressed: _busy
+                    ? null
+                    : () => _act(
+                        () => groupStore.respondInvite(
+                          invite.groupId,
+                          accept: true,
+                        ),
+                      ),
+                child: const Text('同意'),
+              ),
+            ],
+          ),
+        ),
+      for (final r in groupStore.incoming)
         ListTile(
           title: Text(r.groupName.isEmpty ? '群组' : r.groupName),
           subtitle: Text(
@@ -72,21 +111,25 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
             mainAxisSize: MainAxisSize.min,
             children: [
               TextButton(
-                onPressed: _busy ? null : () => _act(() => groupStore.reject(r)),
+                onPressed: _busy
+                    ? null
+                    : () => _act(() => groupStore.reject(r)),
                 child: const Text('拒绝'),
               ),
               FilledButton(
-                onPressed: _busy ? null : () => _act(() => groupStore.approve(r)),
+                onPressed: _busy
+                    ? null
+                    : () => _act(() => groupStore.approve(r)),
                 child: const Text('同意'),
               ),
             ],
           ),
         ),
-      for (final g in pending)
+      for (final g in groupStore.pending)
         ListTile(
           title: Text(g.name),
           subtitle: Text(
-            '已申请，等待群主 ${g.creator} 同意',
+            '已申请',
             style: TextStyle(fontSize: 12, color: colors.meta),
           ),
           trailing: Text(
@@ -94,11 +137,21 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
             style: TextStyle(fontSize: 12, color: colors.meta),
           ),
         ),
+      for (final m in groupStore.messages)
+        ListTile(
+          title: Text(m.body),
+          subtitle: m.groupName.isEmpty
+              ? null
+              : Text(
+                  m.groupName,
+                  style: TextStyle(fontSize: 12, color: colors.meta),
+                ),
+        ),
     ];
     return Scaffold(
-      appBar: AppBar(title: const Text('申请')),
+      appBar: AppBar(title: const Text('消息')),
       body: RefreshIndicator(
-        onRefresh: () => groupStore.load(force: true),
+        onRefresh: _reload,
         child: rows.isEmpty
             ? ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
@@ -107,7 +160,7 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
                     padding: const EdgeInsets.only(top: 120),
                     child: Center(
                       child: Text(
-                        '没有申请',
+                        '暂无消息',
                         style: TextStyle(fontSize: 15, color: colors.meta),
                       ),
                     ),

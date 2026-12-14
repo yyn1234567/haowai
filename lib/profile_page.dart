@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'account.dart';
 import 'api.dart';
@@ -113,9 +112,9 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> _openGroup(GroupInfo g) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => GroupDetailPage(groupId: g.id)),
-    );
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => GroupDetailPage(groupId: g.id)));
     if (mounted) setState(() {});
   }
 
@@ -159,90 +158,18 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
-  Future<void> _join() async {
-    if (_action.isNotEmpty) return;
-    final controller = TextEditingController();
-    final code = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('加入群组'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          maxLength: 6,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          decoration: const InputDecoration(hintText: '请输入识别码'),
-          textInputAction: TextInputAction.done,
-          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: const Text('查找'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
-    if (code == null || code.length != 6 || !mounted) return;
-    setState(() => _action = 'join');
-    try {
-      final g = await groupStore.lookup(code);
-      if (!mounted) return;
-      if (g.joined) {
-        _snack('已经在群里');
-        return;
-      }
-      if (g.pending) {
-        _snack('已申请，等待群主同意');
-        return;
-      }
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(g.name),
-          content: Text('群主 ${g.creator}'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('申请加入'),
-            ),
-          ],
-        ),
-      );
-      if (ok != true) return;
-      await groupStore.requestJoin(g.id, code: code);
-      _snack('已申请，等待群主同意');
-    } on ApiException catch (e) {
-      _snack(e.message);
-    } catch (e) {
-      _snack('$e');
-    } finally {
-      if (mounted) setState(() => _action = '');
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final groups = groupStore.groups;
     final publicGroup = groups.where((g) => g.isPublic).firstOrNull;
     final privateGroups = groups.where((g) => !g.isPublic).toList();
-    final incoming = groupStore.incoming.length;
+    final incoming = groupStore.messageCount;
     return Scaffold(
       appBar: AppBar(
         actions: [
           IconButton(
-            tooltip: '申请',
+            tooltip: '消息',
             onPressed: _openApplications,
             icon: Stack(
               clipBehavior: Clip.none,
@@ -322,16 +249,6 @@ class _ProfilePageState extends State<ProfilePage> {
                         )
                       : const Text('创建'),
                 ),
-              TextButton(
-                onPressed: _action == '' ? _join : null,
-                child: _action == 'join'
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('加入'),
-              ),
             ],
           ),
           if (publicGroup != null)
@@ -362,11 +279,7 @@ class _ProfilePageState extends State<ProfilePage> {
             ),
           const SizedBox(height: AppSpace.xl),
           // 设置放在内容最下面，不做置底
-          _navRow(
-            context,
-            title: '设置',
-            onTap: _openSettings,
-          ),
+          _navRow(context, title: '设置', onTap: _openSettings),
         ],
       ),
     );
@@ -379,12 +292,7 @@ class _ProfilePageState extends State<ProfilePage> {
   }) {
     final colors = AppColors.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpace.gutter,
-        0,
-        AppSpace.s,
-        0,
-      ),
+      padding: const EdgeInsets.fromLTRB(AppSpace.gutter, 0, AppSpace.s, 0),
       child: Row(
         children: [
           Expanded(

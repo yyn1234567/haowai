@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -72,212 +73,104 @@ Future<Set<String>?> showSyncScopeDialog(
   required String title,
   required List<GroupInfo> groups,
   required Set<String> selected,
+  Set<String>? initial,
   String confirmLabel = '同步',
 }) {
   final ordered = syncScopePrefs.ordered(groups);
   final current = Set<String>.of(selected);
+  final baseline = initial == null ? null : Set<String>.of(initial);
   final colors = AppColors.of(context);
   return showDialog<Set<String>>(
     context: context,
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setLocal) => AlertDialog(
-        title: Text(title),
-        contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-        content: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(ctx).height * 0.52,
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final g in ordered)
-                  CheckboxListTile(
-                    dense: true,
-                    value: current.contains(g.id),
-                    onChanged: (v) => setLocal(() {
-                      if (v == true) {
-                        current.add(g.id);
-                      } else {
-                        current.remove(g.id);
-                      }
-                    }),
-                    controlAffinity: ListTileControlAffinity.leading,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                    title: Text(
-                      g.name,
-                      style: TextStyle(fontSize: 15, color: colors.title),
-                    ),
-                  ),
-              ],
+      builder: (ctx, setLocal) {
+        final unchanged = baseline != null && setEquals(current, baseline);
+        return AlertDialog(
+          title: Text(title),
+          titlePadding: const EdgeInsets.fromLTRB(24, 22, 24, 8),
+          contentPadding: const EdgeInsets.fromLTRB(0, 4, 4, 0),
+          content: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.52,
             ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: current.isEmpty
-                ? null
-                : () => Navigator.pop(ctx, current),
-            style: FilledButton.styleFrom(
-              backgroundColor: colors.primaryButton,
-              foregroundColor: colors.primaryButtonFg,
-            ),
-            child: Text(confirmLabel),
-          ),
-        ],
-      ),
-    ),
-  );
-}
-
-// 已上云公告的“同步状态”：先列出当前同步的群，右侧减号移除，右下加号加群。
-Future<Set<String>?> showSyncStatusDialog(
-  BuildContext context, {
-  required List<GroupInfo> groups,
-  required Set<String> selected,
-}) {
-  final ordered = syncScopePrefs.ordered(groups);
-  final valid = {for (final g in ordered) g.id};
-  final current = selected.where(valid.contains).toSet();
-  final colors = AppColors.of(context);
-  String nameOf(String id) {
-    for (final g in ordered) {
-      if (g.id == id) return g.name;
-    }
-    return id;
-  }
-
-  return showDialog<Set<String>>(
-    context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setLocal) => AlertDialog(
-        title: const Text('同步状态'),
-        contentPadding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
-        content: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(ctx).height * 0.52,
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final id
-                    in current.toList()
-                      ..sort((a, b) => nameOf(a).compareTo(nameOf(b))))
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          nameOf(id),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 15, color: colors.title),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final g in ordered)
+                    Padding(
+                      padding: const EdgeInsets.only(
+                        left: 20,
+                        right: 8,
+                        bottom: 6,
+                      ),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => setLocal(() {
+                          if (current.contains(g.id)) {
+                            current.remove(g.id);
+                          } else {
+                            current.add(g.id);
+                          }
+                        }),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  g.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    color: colors.title,
+                                  ),
+                                ),
+                              ),
+                              Checkbox(
+                                value: current.contains(g.id),
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                                onChanged: (v) => setLocal(() {
+                                  if (v == true) {
+                                    current.add(g.id);
+                                  } else {
+                                    current.remove(g.id);
+                                  }
+                                }),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                      IconButton(
-                        tooltip: '不同步到这个群',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => setLocal(() => current.remove(id)),
-                        icon: Icon(
-                          Icons.remove_circle_outline,
-                          size: 19,
-                          color: colors.meta,
-                        ),
-                      ),
-                    ],
-                  ),
-                if (current.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Text(
-                      '还没有同步到任何群组',
-                      style: TextStyle(fontSize: 13, color: colors.meta),
                     ),
-                  ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: IconButton(
-                    tooltip: '增加群组',
-                    onPressed: () => _pickMoreGroups(
-                      ctx,
-                      ordered: ordered,
-                      current: current,
-                      onPicked: (id) => setLocal(() => current.add(id)),
-                      onEmpty: () => ScaffoldMessenger.of(
-                        ctx,
-                      ).showSnackBar(const SnackBar(content: Text('没有更多群组了'))),
-                    ),
-                    icon: Icon(
-                      Icons.add_circle_outline,
-                      size: 20,
-                      color: colors.meta,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: current.isEmpty
-                ? null
-                : () => Navigator.pop(ctx, current),
-            style: FilledButton.styleFrom(
-              backgroundColor: colors.primaryButton,
-              foregroundColor: colors.primaryButtonFg,
-            ),
-            child: const Text('更新'),
-          ),
-        ],
-      ),
-    ),
-  );
-}
-
-Future<void> _pickMoreGroups(
-  BuildContext context, {
-  required List<GroupInfo> ordered,
-  required Set<String> current,
-  required ValueChanged<String> onPicked,
-  required VoidCallback onEmpty,
-}) async {
-  final rest = ordered.where((g) => !current.contains(g.id)).toList();
-  if (rest.isEmpty) {
-    onEmpty();
-    return;
-  }
-  final colors = AppColors.of(context);
-  final picked = await showDialog<String>(
-    context: context,
-    builder: (ctx) => SimpleDialog(
-      title: const Text('增加群组'),
-      contentPadding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
-      children: [
-        for (final g in rest)
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(ctx, g.id),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Text(
-                g.name,
-                style: TextStyle(fontSize: 15, color: colors.title),
+                ],
               ),
             ),
           ),
-      ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: unchanged ? null : () => Navigator.pop(ctx, current),
+              style: FilledButton.styleFrom(
+                backgroundColor: colors.primaryButton,
+                foregroundColor: colors.primaryButtonFg,
+                disabledBackgroundColor: colors.divider,
+                disabledForegroundColor: colors.meta,
+              ),
+              child: Text(confirmLabel),
+            ),
+          ],
+        );
+      },
     ),
   );
-  if (picked != null) onPicked(picked);
 }
 
 // 接收别人公告后的去向：转到某个自己的群，或者只保存到本地

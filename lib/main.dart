@@ -37,8 +37,7 @@ Future<void> main() async {
   ]);
   // 2.0.1 起第一次启动直接进主界面（离线），引导只在点“成为262的一员”时打开。
   if (!accountStore.onboarded) await accountStore.enterOffline();
-  // 群组列表是网络请求，绝不能挡在首屏前面：首页拉数据时再加载。
-  if (accountStore.online) unawaited(groupStore.load());
+  if (accountStore.online) await groupStore.loadCache();
   // 图片搬运/回收放到首帧之后，不影响启动。
   unawaited(ImageStore.instance.migrateFromTemp());
   runApp(const HaowaiApp());

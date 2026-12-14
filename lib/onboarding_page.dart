@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'account.dart';
 import 'api.dart';
@@ -295,84 +294,12 @@ class _OnboardingPageState extends State<OnboardingPage> {
     }
   }
 
-  Future<void> _joinByCode() async {
+  Future<void> _joinInvited(GroupInfo g) async {
     if (_action.isNotEmpty) return;
-    final controller = TextEditingController();
-    final code = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('加入其它群组'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          maxLength: 6,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          decoration: const InputDecoration(hintText: '请输入识别码'),
-          textInputAction: TextInputAction.done,
-          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: const Text('查找'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
-    if (code == null || code.length != 6 || !mounted) return;
-    setState(() => _action = 'join');
+    setState(() => _action = 'join:${g.id}');
     try {
-      final g = await groupStore.lookup(code);
-      if (!mounted) return;
-      if (g.joined) {
-        _snack('已经在群里');
-        return;
-      }
-      if (g.pending) {
-        _snack('已申请，等待群主同意');
-        return;
-      }
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(g.name),
-          content: Text('群主 ${g.creator}'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('申请加入'),
-            ),
-          ],
-        ),
-      );
-      if (ok != true) return;
-      await groupStore.requestJoin(g.id, code: code);
-      _snack('已申请，等待群主同意');
-    } on ApiException catch (e) {
-      _snack(e.message);
-    } catch (e) {
-      _snack('$e');
-    } finally {
-      if (mounted) setState(() => _action = '');
-    }
-  }
-
-  Future<void> _requestJoin(GroupInfo g) async {
-    if (_action.isNotEmpty) return;
-    setState(() => _action = 'request:${g.id}');
-    try {
-      await groupStore.requestJoin(g.id);
-      _snack('已申请，等待群主同意');
+      await groupStore.respondInvite(g.id, accept: true);
+      _snack('已加入');
     } on ApiException catch (e) {
       _snack(e.message);
     } catch (e) {
@@ -554,7 +481,6 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   name: publicGroup.name,
                   members: publicGroup.members,
                   owner: false,
-                  code: '',
                   creator: '',
                 ),
               for (final g in privateGroups)
@@ -563,7 +489,6 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   name: g.name,
                   members: g.members,
                   owner: g.isOwner,
-                  code: g.code,
                   creator: g.creator,
                 ),
               const SectionHeader('发现'),
@@ -576,7 +501,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                     0,
                   ),
                   child: Text(
-                    '同寝还没有其他群组',
+                    '暂无发现',
                     style: TextStyle(fontSize: 13, color: colors.meta),
                   ),
                 ),
@@ -588,29 +513,10 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   AppSpace.gutter,
                   0,
                 ),
-                child: Row(
-                  children: [
-                    if (groupStore.canCreate) ...[
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: _action.isEmpty ? _createGroup : null,
-                          child: _action == 'create'
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Text('新建群组'),
-                        ),
-                      ),
-                      const SizedBox(width: AppSpace.m),
-                    ],
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: _action.isEmpty ? _joinByCode : null,
-                        child: _action == 'join'
+                child: groupStore.canCreate
+                    ? OutlinedButton(
+                        onPressed: _action.isEmpty ? _createGroup : null,
+                        child: _action == 'create'
                             ? const SizedBox(
                                 width: 16,
                                 height: 16,
@@ -618,11 +524,9 @@ class _OnboardingPageState extends State<OnboardingPage> {
                                   strokeWidth: 2,
                                 ),
                               )
-                            : const Text('加入其他群组'),
-                      ),
-                    ),
-                  ],
-                ),
+                            : const Text('新建群组'),
+                      )
+                    : const SizedBox.shrink(),
               ),
             ],
           ),
@@ -654,13 +558,12 @@ class _OnboardingPageState extends State<OnboardingPage> {
     );
   }
 
-  // 已经在里面的群：名字 + 人数 + 我创建的 + 识别码
+  // 已经在里面的群：名字 + 人数 + 我创建的
   Widget _joinedRow(
     AppColors colors, {
     required String name,
     required int members,
     required bool owner,
-    required String code,
     required String creator,
   }) {
     return Padding(
@@ -686,13 +589,6 @@ class _OnboardingPageState extends State<OnboardingPage> {
           if (owner) ...[
             const SizedBox(width: 8),
             Text('我创建的', style: TextStyle(fontSize: 12, color: colors.meta)),
-            if (code.isNotEmpty) ...[
-              const SizedBox(width: 8),
-              Text(
-                '识别码 $code',
-                style: TextStyle(fontSize: 12, color: colors.meta),
-              ),
-            ],
           ] else if (creator.isNotEmpty) ...[
             const SizedBox(width: 8),
             Flexible(
@@ -710,8 +606,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
   }
 
   Widget _discoverRow(GroupInfo g, AppColors colors) {
-    final pending = g.pending;
-    final busy = _action == 'request:${g.id}';
+    final busy = _action == 'join:${g.id}';
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: AppSpace.gutter),
       title: Row(
@@ -730,17 +625,15 @@ class _OnboardingPageState extends State<OnboardingPage> {
         '群主 ${g.creator}',
         style: TextStyle(fontSize: 12, color: colors.meta),
       ),
-      trailing: pending
-          ? Text('已申请', style: TextStyle(fontSize: 13, color: colors.meta))
-          : busy
+      trailing: busy
           ? const SizedBox(
               width: 18,
               height: 18,
               child: CircularProgressIndicator(strokeWidth: 2),
             )
           : TextButton(
-              onPressed: _action.isEmpty ? () => _requestJoin(g) : null,
-              child: const Text('申请'),
+              onPressed: _action.isEmpty ? () => _joinInvited(g) : null,
+              child: const Text('加入'),
             ),
     );
   }

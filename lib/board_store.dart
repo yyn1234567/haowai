@@ -83,8 +83,12 @@ class StoredBlock {
     this.deleted = false,
     this.authorId = '',
     this.originId = '',
+    String announcementId = '',
+    Set<String>? conflictGroups,
   }) : syncIds = syncIds ?? <String, String>{},
-       syncVersions = syncVersions ?? <String, int>{};
+       syncVersions = syncVersions ?? <String, int>{},
+       announcementId = announcementId.isEmpty ? block.id : announcementId,
+       conflictGroups = conflictGroups ?? <String>{};
 
   Block block;
 
@@ -106,6 +110,12 @@ class StoredBlock {
 
   // 转存自哪条云端公告（服务端行 id）；用来在云端页去重
   String originId;
+
+  // 一条公告跨群共用的逻辑 id；服务端每群单独一行
+  String announcementId;
+
+  // 与云端冲突、需要用户处理的群
+  final Set<String> conflictGroups;
 
   bool get uploaded => syncIds.isNotEmpty;
 
@@ -134,6 +144,8 @@ class StoredBlock {
     'deleted': deleted,
     'authorId': authorId,
     'originId': originId,
+    'announcementId': announcementId,
+    'conflictGroups': conflictGroups.toList(),
   };
 
   factory StoredBlock.fromJson(Map<String, dynamic> j) {
@@ -179,6 +191,16 @@ class StoredBlock {
       deleted: (j['deleted'] as bool?) ?? false,
       authorId: (j['authorId'] as String?) ?? '',
       originId: (j['originId'] as String?) ?? '',
+      announcementId:
+          (j['announcementId'] as String?) ??
+          (j['announcement_id'] as String?) ??
+          '',
+      conflictGroups:
+          (((j['conflictGroups'] as List?) ??
+                  (j['conflict_groups'] as List?) ??
+                  const [])
+              .whereType<String>()
+              .toSet()),
     );
   }
 }
@@ -189,7 +211,7 @@ class BoardStore extends ChangeNotifier {
 
   final File? _fileOverride;
 
-  static const _schema = 6;
+  static const _schema = 7;
 
   // 2.0.0 把 1.x 的数据统一挂到 609 群；2.0.1 起没有绑定群的一律算本地公告。
   static const legacyGroupId = 'g609';
@@ -257,6 +279,18 @@ class BoardStore extends ChangeNotifier {
   };
 
   StoredBlock? entryOf(String id) => _entries[id];
+
+  StoredBlock? entryForAnnouncement(String announcementId) {
+    if (announcementId.isEmpty) return null;
+    for (final e in _entries.values) {
+      if (e.deleted) continue;
+      if ((e.announcementId.isEmpty ? e.block.id : e.announcementId) ==
+          announcementId) {
+        return e;
+      }
+    }
+    return null;
+  }
 
   // 全部条目（含墓碑），同步引擎做对账时用
   Iterable<StoredBlock> get allEntries => _entries.values;
@@ -745,15 +779,7 @@ class BoardStore extends ChangeNotifier {
   Future<void> delete(String id) async {
     final e = _entries[id];
     if (e == null) return;
-    if (!e.uploaded) {
-      _entries.remove(id);
-    } else {
-      // 已经同步过的公告留一条本机墓碑，保证每个群里的副本也会删掉
-      e.deleted = true;
-      e.dirty = true;
-      e.updatedAt = _nowMs();
-      e.updatedBy = _deviceId;
-    }
+    _entries.remove(id);
     _order.remove(id);
     notifyListeners();
     await _save();
@@ -765,6 +791,7 @@ class BoardStore extends ChangeNotifier {
     if (e == null) return;
     e.syncIds.clear();
     e.syncVersions.clear();
+    e.conflictGroups.clear();
     e.dirty = false;
     e.deleted = false;
   }
@@ -780,6 +807,7 @@ class BoardStore extends ChangeNotifier {
     if (e == null || groupId.isEmpty || remoteId.isEmpty) return;
     e.syncIds[groupId] = remoteId;
     e.syncVersions[groupId] = version;
+    e.conflictGroups.remove(groupId);
     notifyListeners();
     await _save();
   }
@@ -789,6 +817,7 @@ class BoardStore extends ChangeNotifier {
     if (e == null) return;
     e.syncIds.remove(groupId);
     e.syncVersions.remove(groupId);
+    e.conflictGroups.remove(groupId);
     if (e.syncIds.isEmpty) e.dirty = false;
     notifyListeners();
     await _save();
@@ -813,6 +842,7 @@ class BoardStore extends ChangeNotifier {
       for (final g in stale) {
         e.syncIds.remove(g);
         e.syncVersions.remove(g);
+        e.conflictGroups.remove(g);
       }
       if (e.syncIds.isEmpty) e.dirty = false;
       changed = true;
@@ -837,6 +867,7 @@ class BoardStore extends ChangeNotifier {
       if ((e.syncVersions[groupId] ?? 0) <= 0) continue;
       e.syncIds.remove(groupId);
       e.syncVersions.remove(groupId);
+      e.conflictGroups.remove(groupId);
       if (e.syncIds.isEmpty) {
         e.dirty = false;
         if (e.deleted) {
@@ -894,52 +925,110 @@ class BoardStore extends ChangeNotifier {
   // 接收云端公告：本机存一份只读副本，并记住它来自哪个群、哪个版本
   void adoptRemote(RemoteBlock rb) {
     final block = rb.block;
-    final local = _entries[rb.id];
+    final aid = rb.announcementId.isNotEmpty ? rb.announcementId : rb.id;
+    var local = rb.groupId.isNotEmpty
+        ? entryForRemote(rb.id, rb.groupId)
+        : null;
+    local ??= entryForAnnouncement(aid);
+    local ??= _entries[rb.id];
     if (block == null) {
-      if (local != null) {
-        _entries.remove(rb.id);
-        _order.remove(rb.id);
+      if (local != null && local.syncIds.isEmpty) {
+        _entries.remove(local.block.id);
+        _order.remove(local.block.id);
       }
       return;
     }
     if (local == null) {
+      final localId = aid.isNotEmpty ? aid : rb.id;
       final entry = StoredBlock(
-        block: block,
+        block: _copyBlock(block, localId),
+        announcementId: aid,
         updatedAt: rb.updatedAt,
         updatedBy: rb.updatedBy,
         authorId: rb.authorId,
+        originId: rb.originId,
       );
       if (rb.groupId.isNotEmpty) {
         entry.syncIds[rb.groupId] = rb.id;
         entry.syncVersions[rb.groupId] = rb.version;
       }
-      _entries[rb.id] = entry;
-      _insertByTime(rb.id);
+      _entries[localId] = entry;
+      _insertByTime(localId);
       return;
     }
     final wasDeleted = local.deleted;
     local.deleted = false;
-    local.block = block;
+    local.block = _copyBlock(block, local.block.id);
     local.dirty = false;
+    local.conflictGroups.clear();
     local.updatedAt = rb.updatedAt;
     local.updatedBy = rb.updatedBy;
     if (rb.authorId.isNotEmpty) local.authorId = rb.authorId;
+    if (aid.isNotEmpty) local.announcementId = aid;
+    if (rb.originId.isNotEmpty && local.originId.isEmpty) {
+      local.originId = rb.originId;
+    }
     if (rb.groupId.isNotEmpty) {
       local.syncIds[rb.groupId] = rb.id;
       local.syncVersions[rb.groupId] = rb.version;
     }
-    if (wasDeleted) _insertByTime(rb.id);
+    if (wasDeleted) _insertByTime(local.block.id);
   }
 
-  // 服务端把我自己同步出去的那条改了（比如管理端改的）：接受新内容
   void adoptRemoteContent(String id, String groupId, RemoteBlock rb) {
     final e = _entries[id];
     if (e == null) return;
-    if (rb.block != null) e.block = rb.block!;
+    if (rb.block != null) e.block = _copyBlock(rb.block!, e.block.id);
     e.syncIds[groupId] = rb.id;
     e.syncVersions[groupId] = rb.version;
+    e.conflictGroups.remove(groupId);
+    if (rb.announcementId.isNotEmpty) e.announcementId = rb.announcementId;
+    e.dirty = false;
     e.updatedAt = rb.updatedAt;
     e.updatedBy = rb.updatedBy;
+  }
+
+  // 同一条公告可能同时存在多个本地副本（旧版本遗留）：合并成一条
+  void mergeDuplicateAnnouncements() {
+    final groups = <String, List<StoredBlock>>{};
+    for (final e in _entries.values.toList()) {
+      if (e.deleted) continue;
+      final aid = e.announcementId.isEmpty ? e.block.id : e.announcementId;
+      groups.putIfAbsent(aid, () => []).add(e);
+    }
+    for (final entry in groups.entries) {
+      final aid = entry.key;
+      final list = entry.value;
+      if (list.length < 2) {
+        if (list.length == 1) list.first.announcementId = aid;
+        continue;
+      }
+      var keep = list.firstWhere(
+        (e) => e.block.id == aid,
+        orElse: () => list.reduce((a, b) => b.updatedAt > a.updatedAt ? b : a),
+      );
+      for (final other in list) {
+        if (identical(other, keep)) continue;
+        for (final b in other.syncIds.entries) {
+          keep.syncIds.putIfAbsent(b.key, () => b.value);
+        }
+        for (final v in other.syncVersions.entries) {
+          keep.syncVersions.putIfAbsent(v.key, () => v.value);
+        }
+        keep.conflictGroups.addAll(other.conflictGroups);
+        keep.dirty = keep.dirty || other.dirty;
+        if (keep.authorId.isEmpty) keep.authorId = other.authorId;
+        if (keep.originId.isEmpty) keep.originId = other.originId;
+        if (other.updatedAt > keep.updatedAt) {
+          keep.block = _copyBlock(other.block, keep.block.id);
+          keep.updatedAt = other.updatedAt;
+          keep.updatedBy = other.updatedBy;
+        }
+        _entries.remove(other.block.id);
+        _order.remove(other.block.id);
+      }
+      keep.announcementId = aid;
+    }
   }
 
   // 重新上传前先把本机时间戳推到现在
@@ -966,6 +1055,7 @@ class BoardStore extends ChangeNotifier {
     if (e == null) return;
     if (!e.syncIds.containsKey(groupId)) return;
     e.syncVersions[groupId] = version;
+    e.conflictGroups.remove(groupId);
     if (clearDirty && e.updatedAt == sentAt && e.block.sameContent(sent)) {
       e.dirty = false;
     }
@@ -1005,6 +1095,7 @@ class BoardStore extends ChangeNotifier {
       if (e.syncIds.isEmpty && e.syncVersions.isEmpty && !e.dirty) continue;
       e.syncIds.clear();
       e.syncVersions.clear();
+      e.conflictGroups.clear();
       e.dirty = false;
       changed = true;
     }
@@ -1014,6 +1105,16 @@ class BoardStore extends ChangeNotifier {
   }
 
   // ---------- 小工具 ----------
+
+  Block _copyBlock(Block b, String id) => Block(
+    id: id,
+    title: b.title,
+    body: b.body,
+    times: b.times,
+    images: b.images,
+    source: b.source,
+    links: b.links,
+  );
 
   void _insertByTime(String id) {
     final entry = _entries[id];

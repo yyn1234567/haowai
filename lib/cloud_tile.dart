@@ -30,11 +30,11 @@ class CloudTile extends StatelessWidget {
     final block = item.block;
     final title = block?.title ?? item.local?.title ?? '已删除的公告';
     final removed = item.tag == CloudTag.removed;
-    final author = item.entry.author.isNotEmpty ? item.entry.author : '管理端';
+    final author = item.entry.author.trim();
     final updated = _timeText(item.entry.updatedAt);
     final meta = [
       if (groupName.isNotEmpty) groupName,
-      if (!removed) author,
+      if (!removed && author.isNotEmpty) author,
       if (removed) '云端已删除' else if (updated.isNotEmpty) '$updated 更新',
     ].join(' · ');
 

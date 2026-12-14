@@ -38,6 +38,7 @@ class _FakeApi extends Api {
   final List<String> pushedRemote = [];
   final List<String> pushedGroups = [];
   final List<int> pushedBases = [];
+  final List<String> pushedAnnouncements = [];
   final List<String> deletedRemote = [];
   final List<String> deletedGroups = [];
   PutOutcome Function(Block block, String remoteId, int baseVersion)? onPut;
@@ -62,10 +63,12 @@ class _FakeApi extends Api {
     required int updatedAt,
     required String updatedBy,
     String originId = '',
+    String announcementId = '',
   }) async {
     pushedRemote.add(remoteId);
     pushedGroups.add(groupId);
     pushedBases.add(baseVersion);
+    pushedAnnouncements.add(announcementId);
     final handler = onPut;
     if (handler != null) return handler(block, remoteId, baseVersion);
     final version = baseVersion + 1;
@@ -73,6 +76,7 @@ class _FakeApi extends Api {
       conflict: false,
       item: RemoteBlock(
         id: remoteId,
+        announcementId: announcementId.isEmpty ? remoteId : announcementId,
         block: block,
         version: version,
         updatedAt: updatedAt,
@@ -326,7 +330,7 @@ void main() {
     final file = File('${dir.path}/board.json');
     await file.writeAsString(
       jsonEncode({
-        'schema': 7,
+        'schema': 8,
         'device': 'future',
         'blocks': <Map<String, dynamic>>[],
       }),
@@ -337,7 +341,7 @@ void main() {
     expect(store.saveError, contains('更高版本'));
     expect(store.readOnly, isTrue);
     expect(
-      dir.listSync().whereType<File>().any((f) => f.path.contains('.newer-7-')),
+      dir.listSync().whereType<File>().any((f) => f.path.contains('.newer-8-')),
       isTrue,
     );
 
@@ -392,7 +396,7 @@ void main() {
     expect(store.saveError, isNull);
   });
 
-  test('删除已同步的公告会在每个群留墓碑，同步后两端都删掉', () async {
+  test('删除已同步的公告只删本地，云端副本保留', () async {
     final dir = await Directory.systemTemp.createTemp('haowai-tombstone-');
     addTearDown(() => dir.delete(recursive: true));
 
@@ -408,16 +412,15 @@ void main() {
     await store.delete(block.id);
 
     expect(store.blocks, isEmpty);
-    expect(store.entryOf(block.id)!.deleted, isTrue);
-    expect(store.deletingEntries.length, 1);
+    expect(store.entryOf(block.id), isNull);
+    expect(store.deletingEntries, isEmpty);
 
     final api = _FakeApi();
     final engine = SyncEngine(store: store, api: api, cloud: cloud);
     await engine.sync();
 
-    expect(api.deletedRemote, containsAll(['r1', 'r2']));
-    expect(api.deletedGroups, containsAll(['public', 'g1']));
-    expect(store.entryOf(block.id), isNull);
+    expect(api.deletedRemote, isEmpty);
+    expect(store.blocks, isEmpty);
   });
 
   test('上云：为每个群建一条云端行，取消同步会删掉那一行', () async {

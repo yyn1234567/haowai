@@ -279,10 +279,7 @@ void main() {
           nowSec: DateTime(2026, 12, 2, 15).millisecondsSinceEpoch ~/ 1000,
           readOnly: true,
           actions: [
-            PreviewAction(
-              label: '接收',
-              onPressed: () async => received = true,
-            ),
+            PreviewAction(label: '接收', onPressed: () async => received = true),
           ],
         ),
       ),

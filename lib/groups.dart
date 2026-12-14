@@ -7,6 +7,96 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'account.dart';
 import 'api.dart';
 
+class GroupMember {
+  const GroupMember({
+    required this.id,
+    required this.username,
+    this.role = 'member',
+  });
+
+  final String id;
+  final String username;
+  final String role;
+
+  bool get isOwner => role == 'owner';
+
+  factory GroupMember.fromJson(Map<String, dynamic> j) => GroupMember(
+    id: (j['id'] as String?) ?? '',
+    username: (j['username'] as String?) ?? '',
+    role: (j['role'] as String?) ?? 'member',
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'username': username,
+    'role': role,
+  };
+}
+
+// 群主发出去的待处理邀请
+class GroupInvite {
+  const GroupInvite({
+    required this.memberId,
+    required this.username,
+    this.realName = '',
+    this.newMember = false,
+    this.createdAt = 0,
+  });
+
+  final String memberId;
+  final String username;
+  final String realName;
+  final bool newMember;
+  final int createdAt;
+
+  factory GroupInvite.fromJson(Map<String, dynamic> j) => GroupInvite(
+    memberId: (j['member_id'] as String?) ?? '',
+    username: (j['username'] as String?) ?? '',
+    realName: (j['real_name'] as String?) ?? '',
+    newMember: ((j['new_member'] as num?)?.toInt() ?? 0) != 0,
+    createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'member_id': memberId,
+    'username': username,
+    'real_name': realName,
+    'new_member': newMember ? 1 : 0,
+    'created_at': createdAt,
+  };
+}
+
+class InviteResult {
+  const InviteResult({
+    required this.name,
+    required this.realName,
+    required this.status,
+    this.memberId = '',
+    this.username = '',
+    this.newMember = false,
+  });
+
+  final String name;
+  final String realName;
+  final String status;
+  final String memberId;
+  final String username;
+  final bool newMember;
+
+  bool get invited => status == 'invited';
+  bool get exists => status == 'exists';
+  bool get notFound => status == 'not_found';
+
+  factory InviteResult.fromJson(Map<String, dynamic> j) => InviteResult(
+    name: (j['name'] as String?) ?? '',
+    realName: (j['real_name'] as String?) ?? '',
+    status: (j['status'] as String?) ?? 'not_found',
+    memberId: (j['member_id'] as String?) ?? '',
+    username: (j['username'] as String?) ?? '',
+    newMember: ((j['new_member'] as num?)?.toInt() ?? 0) != 0,
+  );
+}
+
 // 一个群组在“我的群组”里的样子
 class GroupInfo {
   const GroupInfo({
@@ -20,10 +110,13 @@ class GroupInfo {
     this.code = '',
     this.members = 0,
     this.memberNames = const [],
+    this.memberList = const [],
+    this.invites = const [],
     this.createdAt = 0,
     this.joinedAt = 0,
     this.pending = false,
     this.joined = true,
+    this.invited = false,
   });
 
   final String id;
@@ -36,12 +129,17 @@ class GroupInfo {
   final String role;
   final bool visible;
 
-  // 只有群主拿得到
   final String code;
   final int members;
 
   // 群成员昵称，进来时服务端一起给
   final List<String> memberNames;
+
+  // 群成员 id + 昵称，群主移除成员时用
+  final List<GroupMember> memberList;
+
+  // 群主发出去、对方还没处理的邀请
+  final List<GroupInvite> invites;
 
   final int createdAt;
   final int joinedAt;
@@ -50,27 +148,47 @@ class GroupInfo {
   final bool pending;
   final bool joined;
 
+  // 被邀请（发现列表里可直接加入）
+  final bool invited;
+
   bool get isPublic => kind == 'public';
   bool get isOwner => role == 'owner';
 
-  factory GroupInfo.fromJson(Map<String, dynamic> j) => GroupInfo(
-    id: (j['id'] as String?) ?? '',
-    name: (j['name'] as String?) ?? '',
-    kind: (j['kind'] as String?) ?? 'custom',
-    creatorId: (j['creator_id'] as String?) ?? '',
-    creator: (j['creator'] as String?) ?? '',
-    role: (j['role'] as String?) ?? 'member',
-    visible: (j['visible'] as bool?) ?? true,
-    code: (j['code'] as String?) ?? '',
-    members: (j['members'] as num?)?.toInt() ?? 0,
-    memberNames: ((j['member_names'] as List?) ?? const [])
-        .whereType<String>()
-        .toList(growable: false),
-    createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
-    joinedAt: (j['joined_at'] as num?)?.toInt() ?? 0,
-    pending: (j['pending'] as bool?) ?? false,
-    joined: (j['joined'] as bool?) ?? true,
-  );
+  factory GroupInfo.fromJson(Map<String, dynamic> j) {
+    final rawMembers = (j['member_list'] as List?) ?? const [];
+    final memberList = rawMembers
+        .whereType<Map>()
+        .map((e) => GroupMember.fromJson(Map<String, dynamic>.from(e)))
+        .where((e) => e.id.isNotEmpty || e.username.isNotEmpty)
+        .toList(growable: false);
+    final rawInvites = (j['invites'] as List?) ?? const [];
+    final invites = rawInvites
+        .whereType<Map>()
+        .map((e) => GroupInvite.fromJson(Map<String, dynamic>.from(e)))
+        .where((e) => e.memberId.isNotEmpty)
+        .toList(growable: false);
+    return GroupInfo(
+      id: (j['id'] as String?) ?? '',
+      name: (j['name'] as String?) ?? '',
+      kind: (j['kind'] as String?) ?? 'custom',
+      creatorId: (j['creator_id'] as String?) ?? '',
+      creator: (j['creator'] as String?) ?? '',
+      role: (j['role'] as String?) ?? 'member',
+      visible: (j['visible'] as bool?) ?? true,
+      code: (j['code'] as String?) ?? '',
+      members: (j['members'] as num?)?.toInt() ?? 0,
+      memberNames: ((j['member_names'] as List?) ?? const [])
+          .whereType<String>()
+          .toList(growable: false),
+      memberList: memberList,
+      invites: invites,
+      createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
+      joinedAt: (j['joined_at'] as num?)?.toInt() ?? 0,
+      pending: (j['pending'] as bool?) ?? false,
+      joined: (j['joined'] as bool?) ?? true,
+      invited: (j['invited'] as bool?) ?? false,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -83,10 +201,13 @@ class GroupInfo {
     'code': code,
     'members': members,
     'member_names': memberNames,
+    'member_list': memberList.map((e) => e.toJson()).toList(),
+    'invites': invites.map((e) => e.toJson()).toList(),
     'created_at': createdAt,
     'joined_at': joinedAt,
     'pending': pending,
     'joined': joined,
+    'invited': invited,
   };
 }
 
@@ -123,6 +244,106 @@ class JoinRequestItem {
   };
 }
 
+// 已注册成员收到的群邀请
+class IncomingInvite {
+  const IncomingInvite({
+    required this.groupId,
+    required this.groupName,
+    required this.inviter,
+    this.createdAt = 0,
+  });
+
+  final String groupId;
+  final String groupName;
+  final String inviter;
+  final int createdAt;
+
+  factory IncomingInvite.fromJson(Map<String, dynamic> j) => IncomingInvite(
+    groupId: (j['group_id'] as String?) ?? '',
+    groupName: (j['group_name'] as String?) ?? '',
+    inviter: (j['inviter'] as String?) ?? '',
+    createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'group_id': groupId,
+    'group_name': groupName,
+    'inviter': inviter,
+    'created_at': createdAt,
+  };
+}
+
+// 群主收到的邀请结果通知
+class MemberMessage {
+  const MemberMessage({
+    required this.id,
+    required this.body,
+    this.groupId = '',
+    this.groupName = '',
+    this.createdAt = 0,
+    this.read = false,
+  });
+
+  final int id;
+  final String body;
+  final String groupId;
+  final String groupName;
+  final int createdAt;
+  final bool read;
+
+  MemberMessage markRead() => MemberMessage(
+    id: id,
+    body: body,
+    groupId: groupId,
+    groupName: groupName,
+    createdAt: createdAt,
+    read: true,
+  );
+
+  factory MemberMessage.fromJson(Map<String, dynamic> j) => MemberMessage(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    body: (j['body'] as String?) ?? '',
+    groupId: (j['group_id'] as String?) ?? '',
+    groupName: (j['group_name'] as String?) ?? '',
+    createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
+    read: (j['read'] as bool?) ?? false,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'body': body,
+    'group_id': groupId,
+    'group_name': groupName,
+    'created_at': createdAt,
+    'read': read,
+  };
+}
+
+// 按真实姓名搜索到的可邀请成员
+class InviteCandidate {
+  const InviteCandidate({
+    required this.id,
+    required this.username,
+    this.inGroup = false,
+    this.invited = false,
+    this.self = false,
+  });
+
+  final String id;
+  final String username;
+  final bool inGroup;
+  final bool invited;
+  final bool self;
+
+  factory InviteCandidate.fromJson(Map<String, dynamic> j) => InviteCandidate(
+    id: (j['id'] as String?) ?? '',
+    username: (j['username'] as String?) ?? '',
+    inGroup: (j['in_group'] as bool?) ?? false,
+    invited: (j['invited'] as bool?) ?? false,
+    self: (j['self'] as bool?) ?? false,
+  );
+}
+
 // 群组状态。服务端是事实源，本地只留一份缓存给启动和断网时显示。
 class GroupStore extends ChangeNotifier {
   static const _cacheKey = 'groups_cache_v2';
@@ -132,6 +353,10 @@ class GroupStore extends ChangeNotifier {
   List<GroupInfo> _discover = const [];
   List<GroupInfo> _pending = const [];
   List<JoinRequestItem> _incoming = const [];
+  List<IncomingInvite> _invites = const [];
+  List<MemberMessage> _messages = const [];
+  int _groupLimit = 1;
+  int _ownedGroups = 0;
   bool _loaded = false;
   bool _loading = false;
   Future<void>? _loadingFuture;
@@ -146,6 +371,10 @@ class GroupStore extends ChangeNotifier {
   List<GroupInfo> get discover => _discover;
   List<GroupInfo> get pending => _pending;
   List<JoinRequestItem> get incoming => _incoming;
+  List<IncomingInvite> get invites => _invites;
+  List<MemberMessage> get messages => _messages;
+  int get groupLimit => _groupLimit;
+  int get ownedGroups => _ownedGroups;
   bool get loaded => _loaded;
   bool get loading => _loading;
   String? get error => _error;
@@ -180,7 +409,12 @@ class GroupStore extends ChangeNotifier {
     return null;
   }
 
-  bool get canCreate => myGroup == null;
+  bool get canCreate => _ownedGroups < _groupLimit;
+
+  int get messageCount =>
+      _invites.length +
+      _incoming.length +
+      _messages.where((m) => !m.read).length;
 
   Future<void> load({bool force = false}) {
     if (!accountStore.online) {
@@ -196,6 +430,11 @@ class GroupStore extends ChangeNotifier {
     final future = _load();
     _loadingFuture = future;
     return future.whenComplete(() => _loadingFuture = null);
+  }
+
+  Future<void> loadCache() async {
+    if (_loaded || _groups.isNotEmpty) return;
+    await _loadCache();
   }
 
   Future<void> _load() async {
@@ -225,6 +464,8 @@ class GroupStore extends ChangeNotifier {
     final discover = (raw['discover'] as List?) ?? const [];
     final pending = (raw['pending'] as List?) ?? const [];
     final incoming = (raw['incoming'] as List?) ?? const [];
+    final invites = (raw['invites'] as List?) ?? const [];
+    final messages = (raw['messages'] as List?) ?? const [];
     _groups = groups
         .whereType<Map>()
         .map((e) => GroupInfo.fromJson(Map<String, dynamic>.from(e)))
@@ -242,6 +483,18 @@ class GroupStore extends ChangeNotifier {
         .whereType<Map>()
         .map((e) => JoinRequestItem.fromJson(Map<String, dynamic>.from(e)))
         .toList(growable: false);
+    _invites = invites
+        .whereType<Map>()
+        .map((e) => IncomingInvite.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+    _messages = messages
+        .whereType<Map>()
+        .map((e) => MemberMessage.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+    _groupLimit = (raw['group_limit'] as num?)?.toInt() ?? 1;
+    _ownedGroups =
+        (raw['owned_groups'] as num?)?.toInt() ??
+        _groups.where((g) => g.isOwner).length;
 
     // 上次申请中的群这次变成了已加入：记下来在首页提示
     for (final g in _groups) {
@@ -290,10 +543,65 @@ class GroupStore extends ChangeNotifier {
     await load(force: true);
   }
 
-  Future<GroupInfo> lookup(String code) async {
-    final raw = await appApi.lookupGroup(code);
-    final g = (raw['group'] as Map?) ?? const {};
-    return GroupInfo.fromJson(Map<String, dynamic>.from(g));
+  Future<List<InviteCandidate>> inviteCandidates(
+    String groupId,
+    String name,
+  ) async {
+    final raw = await appApi.lookupInviteMembers(groupId, name);
+    final items = (raw['items'] as List?) ?? const [];
+    return items
+        .whereType<Map>()
+        .map((e) => InviteCandidate.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+  }
+
+  Future<void> invite(
+    String groupId, {
+    List<String> add = const [],
+    List<String> cancel = const [],
+  }) async {
+    await appApi.updateGroupInvites(groupId, add: add, cancel: cancel);
+    await load(force: true);
+  }
+
+  Future<List<InviteResult>> inviteNames(
+    String groupId,
+    List<String> names,
+  ) async {
+    final raw = await appApi.updateGroupInvites(groupId, names: names);
+    final items = (raw['results'] as List?) ?? const [];
+    unawaited(load(force: true));
+    return items
+        .whereType<Map>()
+        .map((e) => InviteResult.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+  }
+
+  Future<void> cancelInvite(String groupId, String memberId) async {
+    await appApi.updateGroupInvites(groupId, cancel: [memberId]);
+    unawaited(load(force: true));
+  }
+
+  Future<void> respondInvite(String groupId, {required bool accept}) async {
+    await appApi.respondInvite(groupId, accept: accept);
+    await load(force: true);
+  }
+
+  Future<void> removeMember(String groupId, String memberId) async {
+    await appApi.removeGroupMember(groupId, memberId);
+    await load(force: true);
+  }
+
+  Future<void> markMessagesRead() async {
+    if (!_messages.any((m) => !m.read)) return;
+    _messages = _messages
+        .map((m) => m.read ? m : m.markRead())
+        .toList(growable: false);
+    notifyListeners();
+    try {
+      await appApi.markMessagesRead();
+      await _saveCache();
+    } catch (_) {}
   }
 
   Future<void> requestJoin(String id, {String code = ''}) async {
@@ -327,8 +635,13 @@ class GroupStore extends ChangeNotifier {
         code: old.code,
         members: old.members,
         memberNames: old.memberNames,
+        memberList: old.memberList,
+        invites: old.invites,
         createdAt: old.createdAt,
         joinedAt: old.joinedAt,
+        pending: old.pending,
+        joined: old.joined,
+        invited: old.invited,
       );
       _groups = List.unmodifiable(next);
       notifyListeners();
@@ -365,6 +678,10 @@ class GroupStore extends ChangeNotifier {
     _discover = const [];
     _pending = const [];
     _incoming = const [];
+    _invites = const [];
+    _messages = const [];
+    _groupLimit = 1;
+    _ownedGroups = 0;
   }
 
   Future<void> _loadCache() async {
@@ -388,6 +705,10 @@ class GroupStore extends ChangeNotifier {
           'discover': _discover.map((e) => e.toJson()).toList(),
           'pending': _pending.map((e) => e.toJson()).toList(),
           'incoming': _incoming.map((e) => e.toJson()).toList(),
+          'invites': _invites.map((e) => e.toJson()).toList(),
+          'messages': _messages.map((e) => e.toJson()).toList(),
+          'group_limit': _groupLimit,
+          'owned_groups': _ownedGroups,
         }),
       );
     } catch (_) {}

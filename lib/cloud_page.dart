@@ -39,18 +39,24 @@ class _CloudPageState extends State<CloudPage> {
   @override
   void didUpdateWidget(covariant CloudPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_group.isNotEmpty && !widget.items.any((e) => e.groupId == _group)) {
+    if (_group.isNotEmpty && !widget.items.any((e) => _inGroup(e, _group))) {
       _group = '';
     }
   }
 
-  String _nameOf(CloudItem item) => item.groupName.isNotEmpty
-      ? item.groupName
-      : widget.groupNameOf(item.groupId);
+  bool _inGroup(CloudItem item, String id) => item.groupIds.isNotEmpty
+      ? item.groupIds.contains(id)
+      : item.groupId == id;
+
+  String _nameOf(CloudItem item) {
+    if (item.groupNames.isNotEmpty) return item.groupNames.join('、');
+    if (item.groupName.isNotEmpty) return item.groupName;
+    return widget.groupNameOf(item.groupId);
+  }
 
   List<CloudItem> _filtered(List<CloudItem> source) => _group.isEmpty
       ? source
-      : source.where((e) => e.groupId == _group).toList(growable: false);
+      : source.where((e) => _inGroup(e, _group)).toList(growable: false);
 
   @override
   Widget build(BuildContext context) {
@@ -62,8 +68,17 @@ class _CloudPageState extends State<CloudPage> {
     );
     final groups = <String, String>{};
     for (final item in all) {
-      if (item.groupId.isEmpty) continue;
-      groups.putIfAbsent(item.groupId, () => _nameOf(item));
+      final ids = item.groupIds.isNotEmpty
+          ? item.groupIds
+          : {if (item.groupId.isNotEmpty) item.groupId};
+      for (final id in ids) {
+        groups.putIfAbsent(
+          id,
+          () => widget.groupNameOf(id).isNotEmpty
+              ? widget.groupNameOf(id)
+              : _nameOf(item),
+        );
+      }
     }
     final groupIds = groups.keys.toList()
       ..sort((a, b) => groups[a]!.compareTo(groups[b]!));

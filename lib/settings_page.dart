@@ -236,32 +236,7 @@ class _SettingsPageState extends State<SettingsPage>
     return result;
   }
 
-  // ---------- 默认行为：删除 / 覆盖 ----------
-
-  Future<void> _pickDeleteAction() async {
-    final target = await showAppChoiceDialog<EditTarget>(
-      context: context,
-      title: '删除操作',
-      selected: defaultActions.deleteAction,
-      choices: [
-        for (final t in EditTarget.values)
-          AppChoice(
-            value: t,
-            label: deleteTargetLabel(t),
-            icon: switch (t) {
-              EditTarget.ask => Icons.help_outline,
-              EditTarget.both => Icons.delete_outline,
-              EditTarget.cloud => Icons.cloud_off_outlined,
-              EditTarget.local => Icons.smartphone_outlined,
-            },
-            destructive: t == EditTarget.both,
-          ),
-      ],
-    );
-    if (target == null) return;
-    await defaultActions.setDelete(target);
-  }
-
+  // ---------- 默认行为：覆盖 ----------
   Future<void> _pickOverwriteAction() async {
     final target = await showAppChoiceDialog<EditTarget>(
       context: context,
@@ -442,11 +417,6 @@ class _SettingsPageState extends State<SettingsPage>
                 const _SectionDivider(),
                 if (_online) ...[
                   const SectionHeader('默认行为'),
-                  _valueTile(
-                    '删除操作',
-                    defaultActions.deleteLabel,
-                    _pickDeleteAction,
-                  ),
                   _valueTile(
                     '覆盖操作',
                     defaultActions.overwriteLabel,

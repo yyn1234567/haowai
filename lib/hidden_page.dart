@@ -35,9 +35,11 @@ class _HiddenPageState extends State<HiddenPage> {
     if (mounted) setState(() {});
   }
 
-  String _nameOf(CloudItem item) => item.groupName.isNotEmpty
-      ? item.groupName
-      : groupStore.nameOf(item.groupId);
+  String _nameOf(CloudItem item) {
+    if (item.groupNames.isNotEmpty) return item.groupNames.join('、');
+    if (item.groupName.isNotEmpty) return item.groupName;
+    return groupStore.nameOf(item.groupId);
+  }
 
   @override
   Widget build(BuildContext context) {

@@ -372,10 +372,9 @@ class _EditPageState extends State<EditPage> {
 
     final id = widget.block?.id;
     final entry = id == null ? null : boardStore.entryOf(id);
-    final mine = entry == null || isOwnBlock(entry);
     final cloud = widget.cloud;
     final onBothSides =
-        cloud == null && id != null && mine && entry != null && entry.uploaded;
+        cloud == null && id != null && entry != null && entry.uploaded;
 
     // 已经在云端的那条：先问清这次修改落到哪边（设置里可设默认）
     final preset = defaultActions.overwriteAction;
@@ -512,8 +511,7 @@ class _EditPageState extends State<EditPage> {
     if (cloud != null) {
       final ok = await showAppConfirm(
         context,
-        title: '删除这条云端公告？',
-        message: '删除后群里的所有人都看不到',
+        title: '删除此云端公告？',
         confirmLabel: '删除',
         destructive: true,
       );
@@ -535,80 +533,16 @@ class _EditPageState extends State<EditPage> {
       return;
     }
 
-    final entry = boardStore.entryOf(block.id);
-    final mine = entry == null || isOwnBlock(entry);
-    final onBothSides = mine && entry != null && entry.uploaded;
-
-    if (!onBothSides) {
-      final ok = await showAppConfirm(
-        context,
-        title: '删除这条公告？',
-        confirmLabel: '删除',
-        destructive: true,
-      );
-      if (!ok || !mounted) return;
-      setState(() => _saving = true);
-      try {
-        if (mine) {
-          await syncEngine.deleteBlock(block.id);
-        } else {
-          await syncEngine.deleteLocalOnly(block.id);
-        }
-        if (!mounted) return;
-        Navigator.of(context).pop(true);
-      } catch (e) {
-        if (!mounted) return;
-        setState(() => _saving = false);
-        _snack('删除失败：$e');
-      }
-      return;
-    }
-
-    // 删除落到哪边：设置里可设默认，默认每次询问
-    final preset = defaultActions.deleteAction;
-    var choice = switch (preset) {
-      EditTarget.ask => null,
-      EditTarget.both => 'both',
-      EditTarget.cloud => 'cloud',
-      EditTarget.local => 'local',
-    };
-    if (choice == null) {
-      final picked = await showAppChoiceDialog<String>(
-        context: context,
-        title: '如何删除？',
-        choices: const [
-          AppChoice(
-            value: 'both',
-            label: '同步删除',
-            icon: Icons.delete_outline,
-            destructive: true,
-          ),
-          AppChoice(
-            value: 'cloud',
-            label: '仅删除云端',
-            icon: Icons.cloud_off_outlined,
-          ),
-          AppChoice(
-            value: 'local',
-            label: '仅删除本地',
-            icon: Icons.smartphone_outlined,
-          ),
-        ],
-      );
-      if (picked == null) return;
-      choice = picked;
-    }
-
+    final ok = await showAppConfirm(
+      context,
+      title: '删除这条公告？',
+      confirmLabel: '删除',
+      destructive: true,
+    );
+    if (!ok || !mounted) return;
     setState(() => _saving = true);
     try {
-      switch (choice) {
-        case 'both':
-          await syncEngine.deleteBoth(block.id);
-        case 'cloud':
-          await syncEngine.deleteCloudOnly(block.id);
-        case 'local':
-          await syncEngine.deleteLocalOnly(block.id);
-      }
+      await syncEngine.deleteLocalOnly(block.id);
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } catch (e) {

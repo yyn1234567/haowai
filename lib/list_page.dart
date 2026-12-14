@@ -57,7 +57,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   int _serverOffset = 0;
 
   // 本机版本号
-  String _version = '2.0.2';
+  String _version = '2.0.3';
   String? _skippedVersion;
   bool _checkingUpdate = false;
   bool _booted = false;
@@ -407,11 +407,22 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     // 老账号升级后补绑当前手机
     unawaited(_bindDevice());
     // 第一次同步显示「同步中」，避免用户不知道数据在更新。
+    final hadCachedGroups = groupStore.loaded;
+    final cachedVisible = groupStore.visibleIds.toSet();
     await _sync();
     if (!mounted) return;
+    if (hadCachedGroups) {
+      unawaited(
+        groupStore.load(force: true).then((_) {
+          if (!mounted) return;
+          if (!setEquals(groupStore.visibleIds.toSet(), cachedVisible)) {
+            unawaited(_sync(silent: true));
+          }
+        }),
+      );
+    }
     _showApprovedToasts();
     unawaited(_checkCalendarPermission(calendarGranted));
-    // 首页弹窗优先于更新提示：管理员发的公告先看，再问要不要更新。
     await PopupFlow(
       api: _api,
       device: boardStore.deviceId,
@@ -496,8 +507,10 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       _setStatus(AppStatus.offline, autoClear: false);
       return;
     }
-    // 同步进行中再进来一次：不要把“没执行”当成“成功”并清掉失败退避
-    if (syncEngine.syncing) return;
+    if (!silent) {
+      _failStreak = 0;
+      _nextSyncAt = DateTime.now();
+    }
     if (!silent) _setStatus(AppStatus.connecting, autoClear: false);
     await syncEngine.sync();
     if (!mounted) return;
@@ -517,7 +530,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       _failStreak++;
       final minutes = 1 << (_failStreak - 1).clamp(0, 4);
       _nextSyncAt = DateTime.now().add(
-        Duration(minutes: minutes > 15 ? 15 : minutes),
+        Duration(minutes: minutes > 4 ? 4 : minutes),
       );
       _setStatus(AppStatus.failed, autoClear: false);
       return;
@@ -624,7 +637,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   }
 
   Future<void> _openSyncScope(String id) async {
-    final groups = groupStore.groups;
+    final groups = groupStore.visibleGroups;
     if (groups.isEmpty) {
       _snack('还没有加入群组');
       return;
@@ -633,42 +646,29 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     // 只看这台设备当前认识的群：换设备/群列表没刷新时，别把看不见的绑定一起删掉
     final valid = {for (final g in groups) g.id};
     final visibleCurrent = current.where(valid.contains).toSet();
-    // 已经在云端的：先展示当前同步范围，可加可减
-    if (visibleCurrent.isNotEmpty) {
-      final picked = await showSyncStatusDialog(
-        context,
-        groups: groups,
-        selected: visibleCurrent,
-      );
-      if (picked == null || !mounted) return;
-      if (setEquals(picked, visibleCurrent)) return;
-      try {
-        await syncEngine.setSyncGroups(id, picked);
-        await syncScopePrefs.save(picked);
-        if (mounted) _snack('同步范围已更新');
-      } on ApiException catch (e) {
-        _snack(e.message);
-      } catch (e) {
-        _snack('$e');
-      }
-      return;
-    }
-    final selected = syncScopePrefs.defaults(groups);
+    final uploaded = visibleCurrent.isNotEmpty;
     final picked = await showSyncScopeDialog(
       context,
-      title: '同步公告',
+      title: uploaded ? '同步范围' : '同步公告',
       groups: groups,
-      selected: selected,
-      confirmLabel: '同步',
+      selected: uploaded ? visibleCurrent : syncScopePrefs.defaults(groups),
+      initial: uploaded ? visibleCurrent : null,
+      confirmLabel: uploaded ? '更新' : '同步',
     );
     if (picked == null || !mounted) return;
+    if (uploaded && setEquals(picked, visibleCurrent)) return;
+    _setStatus(AppStatus.connecting, autoClear: false);
     try {
       await syncEngine.setSyncGroups(id, picked);
       await syncScopePrefs.save(picked);
-      if (mounted) _snack('已同步');
+      if (!mounted) return;
+      _setStatus(AppStatus.synced);
+      _snack(picked.isEmpty ? '已仅存本地' : (uploaded ? '同步范围已更新' : '已同步'));
     } on ApiException catch (e) {
+      if (mounted) _setStatus(AppStatus.idle);
       _snack(e.message);
     } catch (e) {
+      if (mounted) _setStatus(AppStatus.idle);
       _snack('$e');
     }
   }
@@ -735,7 +735,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   Future<void> _receive(CloudItem item) async {
     final targets = groupStore.groups
-        .where((g) => !g.isPublic && g.id != item.groupId)
+        .where((g) => !g.isPublic && !item.groupIds.contains(g.id))
         .toList();
     if (targets.isNotEmpty) {
       final choice = await showTransferDialog(context, targets: targets);
@@ -1116,6 +1116,8 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
     final now = _nowSec;
     final display = _displayList(now);
+    final showStatus = syncEngine.synced || !accountStore.online;
+    final notices = showStatus ? syncEngine.noticeIds : const <String>{};
     return RefreshIndicator(
       onRefresh: () => _sync(),
       child: ListView.builder(
@@ -1133,6 +1135,8 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
               completed: _completed.contains(b.id),
               pinned: reminderStore.isPinned(b.id),
               uploaded: boardStore.entryOf(b.id)?.uploaded ?? false,
+              showStatus: showStatus,
+              changed: notices.contains(b.id),
               nowSec: now,
               api: _api,
               last: i == display.length - 1,
@@ -1283,14 +1287,24 @@ class _StatusBadge extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: color,
-                          shape: BoxShape.circle,
+                      if (status == AppStatus.connecting)
+                        SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: color,
+                          ),
+                        )
+                      else
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: color,
+                            shape: BoxShape.circle,
+                          ),
                         ),
-                      ),
                       const SizedBox(width: 6),
                       Flexible(
                         child: Text(
@@ -1354,6 +1368,32 @@ class _PhaseChip extends StatelessWidget {
   }
 }
 
+enum _SyncIconKind { changed, uploaded, local }
+
+class _SyncStatusIcon extends StatelessWidget {
+  const _SyncStatusIcon({required this.kind, required this.color});
+
+  final _SyncIconKind kind;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final icon = switch (kind) {
+      _SyncIconKind.changed => Icons.circle_outlined,
+      _SyncIconKind.uploaded => Icons.check_rounded,
+      _SyncIconKind.local => Icons.cloud_off_outlined,
+    };
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(kind),
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+      builder: (context, value, child) => Opacity(opacity: value, child: child),
+      child: Icon(icon, size: 13, color: color),
+    );
+  }
+}
+
 class _BlockItem extends StatelessWidget {
   const _BlockItem({
     required this.block,
@@ -1361,6 +1401,8 @@ class _BlockItem extends StatelessWidget {
     required this.completed,
     required this.pinned,
     required this.uploaded,
+    required this.showStatus,
+    required this.changed,
     required this.nowSec,
     required this.api,
     required this.last,
@@ -1372,6 +1414,8 @@ class _BlockItem extends StatelessWidget {
   final bool completed;
   final bool pinned;
   final bool uploaded;
+  final bool showStatus;
+  final bool changed;
   final int nowSec;
   final Api api;
   final bool last;
@@ -1550,25 +1594,21 @@ class _BlockItem extends StatelessWidget {
                             ),
                           ),
                         ),
-                        // 断云 = 只在本机、还没上云；对勾 = 云端已有这条
-                        if (!uploaded) ...[
+                        if (showStatus) ...[
                           const SizedBox(width: 6),
                           Padding(
                             padding: const EdgeInsets.only(top: 2),
-                            child: Icon(
-                              Icons.cloud_off_outlined,
-                              size: 13,
-                              color: metaColor,
-                            ),
-                          ),
-                        ] else ...[
-                          const SizedBox(width: 6),
-                          Padding(
-                            padding: const EdgeInsets.only(top: 2),
-                            child: Icon(
-                              Icons.check_rounded,
-                              size: 13,
-                              color: colors.ongoingFg.withValues(alpha: 0.8),
+                            child: _SyncStatusIcon(
+                              kind: changed
+                                  ? _SyncIconKind.changed
+                                  : uploaded
+                                  ? _SyncIconKind.uploaded
+                                  : _SyncIconKind.local,
+                              color: changed
+                                  ? colors.soonFg
+                                  : uploaded
+                                  ? colors.ongoingFg.withValues(alpha: 0.8)
+                                  : metaColor,
                             ),
                           ),
                         ],

@@ -9,7 +9,7 @@ class ChangelogEntry {
 const appChangelog = <ChangelogEntry>[
   ChangelogEntry(
     '2.0.2',
-    '优化启动速度\n重做标题指引\n云端公告可在线编辑\n新增同步状态面板\n修复改同步范围后公告游离云端的问题',
+    '优化启动速度\n重做提示指引\n允许云端公告在线编辑\n恢复了公告的同步状态\n修复了公告幽灵同步的bug',
   ),
   ChangelogEntry(
     '2.0.1',

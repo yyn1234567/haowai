@@ -16,7 +16,7 @@ const kDefaultServer = String.fromEnvironment(
 const kAppKey = String.fromEnvironment('APP_KEY');
 
 // 全局唯一实例；页面也各自持有同一个 baseUrl 的 Api
-final appApi = Api(kDefaultServer);
+final appApi = _RemoteApi(kDefaultServer);
 
 String _imageContentType(String name) {
   if (name.endsWith('.png')) return 'image/png';
@@ -46,6 +46,7 @@ class RemoteBlock {
     required this.updatedAt,
     required this.updatedBy,
     required this.deleted,
+    this.announcementId = '',
     this.groupId = '',
     this.authorId = '',
     this.author = '',
@@ -60,6 +61,7 @@ class RemoteBlock {
   final int updatedAt;
   final String updatedBy;
   final bool deleted;
+  final String announcementId;
   final String groupId;
   final String authorId;
   final String author;
@@ -69,8 +71,11 @@ class RemoteBlock {
 
   factory RemoteBlock.fromJson(Map<String, dynamic> j) {
     final deleted = (j['deleted'] as bool?) ?? false;
+    final aid = (j['announcement_id'] as String?) ?? '';
+    final id = (j['id'] as String?) ?? '';
     return RemoteBlock(
-      id: (j['id'] as String?) ?? '',
+      id: id,
+      announcementId: aid.isNotEmpty ? aid : id,
       block: deleted ? null : Block.fromJson(j),
       version: (j['version'] as num?)?.toInt() ?? 0,
       updatedAt: (j['updated_at'] as num?)?.toInt() ?? 0,
@@ -147,11 +152,14 @@ class PopupItem {
 
 // 后端接口
 class Api {
-  Api(this.baseUrl, {http.Client? client}) : _client = client ?? http.Client();
+  Api(this.baseUrl, {http.Client? client})
+    : _client = client ?? http.Client(),
+      _ownsClient = client == null;
 
   // 一个地址，运行期可改，见 server_config.dart
   String baseUrl;
-  final http.Client _client;
+  http.Client _client;
+  final bool _ownsClient;
 
   // 登录后由 AccountStore 写入；没登录（离线模式）保持 null
   String? memberToken;
@@ -164,6 +172,14 @@ class Api {
   // 临时创建的 Api（比如测速）用完要关掉底层连接池
   void close() {
     _client.close();
+  }
+
+  void _resetClient() {
+    if (!_ownsClient) return;
+    try {
+      _client.close();
+    } catch (_) {}
+    _client = http.Client();
   }
 
   static const _timeout = Duration(seconds: 12);
@@ -216,10 +232,12 @@ class Api {
     try {
       return await f().timeout(timeout);
     } on TimeoutException {
+      _resetClient();
       throw ApiException('连接超时，请检查网络');
     } on ApiException {
       rethrow;
     } catch (_) {
+      _resetClient();
       throw ApiException('无法连接服务器');
     }
   }
@@ -319,6 +337,75 @@ class Api {
     if (!_ok(r)) _fail(r, data);
   }
 
+  Future<Map<String, dynamic>> lookupInviteMembers(
+    String groupId,
+    String name,
+  ) async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/groups/$groupId/invite/lookup'),
+        headers: _headers(json: true),
+        body: jsonEncode({'name': name}),
+      ),
+    );
+    return _map(r);
+  }
+
+  Future<Map<String, dynamic>> updateGroupInvites(
+    String groupId, {
+    List<String> add = const [],
+    List<String> cancel = const [],
+    List<String> names = const [],
+  }) async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/groups/$groupId/invites'),
+        headers: _headers(json: true),
+        body: jsonEncode({
+          'add': add,
+          'cancel': cancel,
+          if (names.isNotEmpty) 'names': names,
+        }),
+      ),
+    );
+    return _map(r);
+  }
+
+  Future<void> respondInvite(String groupId, {required bool accept}) async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/groups/$groupId/invites/respond'),
+        headers: _headers(json: true),
+        body: jsonEncode({'accept': accept}),
+      ),
+    );
+    final data = _body(r);
+    if (!_ok(r)) _fail(r, data);
+  }
+
+  Future<void> removeGroupMember(String groupId, String memberId) async {
+    final r = await _send(
+      () => _client.delete(
+        _u('/api/groups/$groupId/members/$memberId'),
+        headers: _headers(),
+      ),
+    );
+    final data = _body(r);
+    if (!_ok(r)) _fail(r, data);
+  }
+
+  Future<void> markMessagesRead() async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/messages/read'),
+        headers: _headers(json: true),
+        body: '{}',
+      ),
+    );
+    final data = _body(r);
+    if (!_ok(r)) _fail(r, data);
+  }
+
   Future<void> approveGroup(String id, String memberId) async {
     final r = await _send(
       () => _client.post(
@@ -377,6 +464,23 @@ class Api {
 
   // ---------- 公告 ----------
 
+  Future<Map<String, PullData>> pullAll({
+    required Map<String, int> cursors,
+    required String epoch,
+  }) async {
+    final out = <String, PullData>{};
+    await Future.wait(
+      cursors.entries.map((entry) async {
+        out[entry.key] = await pull(
+          group: entry.key,
+          since: entry.value,
+          epoch: epoch,
+        );
+      }),
+    );
+    return out;
+  }
+
   // 增量拉取某个群；items 里包含墓碑
   Future<PullData> pull({
     required String group,
@@ -421,6 +525,7 @@ class Api {
     required int updatedAt,
     required String updatedBy,
     String originId = '',
+    String announcementId = '',
   }) async {
     final body = <String, dynamic>{
       ...block.toJson(),
@@ -428,6 +533,7 @@ class Api {
       'base_version': baseVersion,
       'updated_at': updatedAt,
       'updated_by': updatedBy,
+      if (announcementId.isNotEmpty) 'announcement_id': announcementId,
       if (originId.isNotEmpty) 'origin_id': originId,
     };
     final r = await _send(
@@ -575,5 +681,51 @@ class Api {
     );
     if (!_ok(r)) throw ApiException('图片下载失败');
     return r.bodyBytes;
+  }
+}
+
+class _RemoteApi extends Api {
+  _RemoteApi(super.baseUrl);
+
+  @override
+  Future<Map<String, PullData>> pullAll({
+    required Map<String, int> cursors,
+    required String epoch,
+  }) async {
+    if (cursors.isEmpty) return {};
+    final c = Uri.encodeQueryComponent(jsonEncode(cursors));
+    final e = Uri.encodeQueryComponent(epoch);
+    final r = await _send(
+      () =>
+          _client.get(_u('/api/sync?cursors=$c&epoch=$e'), headers: _headers()),
+    );
+    final data = _body(r);
+    if (!_ok(r)) _fail(r, data);
+    if (data is! Map<String, dynamic>) {
+      throw ApiException('服务器返回了看不懂的内容');
+    }
+    final rawItems = (data['items'] as List?) ?? const [];
+    final items = rawItems
+        .whereType<Map>()
+        .map((e) => RemoteBlock.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+    final revsRaw = data['revs'];
+    final fullRaw = data['full'];
+    final epochOut = (data['epoch'] as String?) ?? '';
+    final now =
+        (data['now'] as num?)?.toInt() ??
+        DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final out = <String, PullData>{};
+    for (final group in cursors.keys) {
+      if (revsRaw is! Map || !revsRaw.containsKey(group)) continue;
+      out[group] = PullData(
+        items: items.where((e) => e.groupId == group).toList(growable: false),
+        rev: (revsRaw[group] as num?)?.toInt() ?? 0,
+        epoch: epochOut,
+        full: fullRaw is Map && fullRaw[group] == true,
+        now: now,
+      );
+    }
+    return out;
   }
 }

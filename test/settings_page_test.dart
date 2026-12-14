@@ -63,7 +63,7 @@ void main() {
     expect(find.text('正文显示'), findsOneWidget);
     expect(find.text('深色模式'), findsOneWidget);
     expect(find.text('接收普通弹窗'), findsOneWidget);
-    expect(find.text('删除操作'), findsOneWidget);
+    expect(find.text('删除操作'), findsNothing);
     expect(find.text('覆盖操作'), findsOneWidget);
     expect(find.text('每次询问'), findsWidgets);
     expect(find.text('提醒默认值'), findsNothing);
@@ -76,21 +76,6 @@ void main() {
     expect(find.text('运行日志'), findsNothing);
     expect(find.text('清除缓存'), findsNothing);
     expect(find.text('服务器地址'), findsNothing);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('删除操作可以设成固定落点', (tester) async {
-    addTearDown(() => defaultActions.setDelete(EditTarget.ask));
-    await _pump(tester);
-    await tester.tap(find.text('删除操作'));
-    await tester.pumpAndSettle();
-    expect(find.text('同步删除'), findsOneWidget);
-    expect(find.text('仅删除云端'), findsOneWidget);
-    expect(find.text('仅删除本地'), findsOneWidget);
-    await tester.tap(find.text('仅删除云端'));
-    await tester.pumpAndSettle();
-    expect(defaultActions.deleteAction, EditTarget.cloud);
-    expect(find.text('仅删除云端'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -133,6 +118,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('默认行为'), findsNothing);
     expect(find.text('删除操作'), findsNothing);
+    expect(find.text('覆盖操作'), findsNothing);
     expect(find.text('接收普通弹窗'), findsNothing);
     expect(find.text('去开启'), findsOneWidget);
     expect(tester.takeException(), isNull);

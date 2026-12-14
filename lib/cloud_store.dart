@@ -16,6 +16,7 @@ class CloudEntry {
     required this.updatedAt,
     required this.updatedBy,
     required this.deleted,
+    this.announcementId = '',
     this.groupId = '',
     this.authorId = '',
     this.author = '',
@@ -30,6 +31,7 @@ class CloudEntry {
   final int updatedAt;
   final String updatedBy;
   final bool deleted;
+  final String announcementId;
   final String groupId;
   final String authorId;
   final String author;
@@ -44,6 +46,7 @@ class CloudEntry {
     updatedAt: rb.updatedAt,
     updatedBy: rb.updatedBy,
     deleted: rb.deleted,
+    announcementId: rb.announcementId.isNotEmpty ? rb.announcementId : rb.id,
     groupId: rb.groupId,
     authorId: rb.authorId,
     author: rb.author,
@@ -58,6 +61,7 @@ class CloudEntry {
     'updated_at': updatedAt,
     'updated_by': updatedBy,
     'deleted': deleted,
+    'announcement_id': announcementId,
     'group_id': groupId,
     'author_id': authorId,
     'author': author,
@@ -79,6 +83,9 @@ class CloudEntry {
       updatedAt: (j['updated_at'] as num?)?.toInt() ?? 0,
       updatedBy: (j['updated_by'] as String?) ?? '',
       deleted: deleted,
+      announcementId: ((j['announcement_id'] as String?) ?? '').isNotEmpty
+          ? (j['announcement_id'] as String)
+          : (j['id'] as String?) ?? '',
       groupId: (j['group_id'] as String?) ?? '',
       authorId: (j['author_id'] as String?) ?? '',
       author: (j['author'] as String?) ?? '',
@@ -95,7 +102,7 @@ class CloudStore extends ChangeNotifier {
 
   final File? _override;
 
-  static const _schema = 2;
+  static const _schema = 3;
 
   final Map<String, CloudEntry> _entries = {};
   File? _file;
@@ -160,6 +167,7 @@ class CloudStore extends ChangeNotifier {
           updatedAt: e.updatedAt,
           updatedBy: e.updatedBy,
           deleted: e.deleted,
+          announcementId: e.announcementId,
           groupId: 'g609',
           authorId: e.authorId,
           author: e.author,
@@ -202,6 +210,7 @@ class CloudStore extends ChangeNotifier {
       updatedAt: updatedAt,
       updatedBy: updatedBy,
       deleted: false,
+      announcementId: block.id,
       groupId: groupId,
       authorId: authorId,
       author: author,
@@ -219,8 +228,8 @@ class CloudStore extends ChangeNotifier {
   }
 
   // 没有本地对应公告的墓碑没有展示意义，顺手清掉
-  void pruneTombstones(Set<String> localIds) {
-    _entries.removeWhere((id, e) => e.deleted && !localIds.contains(id));
+  void pruneTombstones(bool Function(CloudEntry entry) keep) {
+    _entries.removeWhere((_, e) => e.deleted && !keep(e));
   }
 
   void clear() {
