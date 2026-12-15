@@ -35,12 +35,7 @@ void main() {
     popupInbox.reset();
     groupStore.reset();
     await accountStore.signIn(
-      const Account(
-        memberId: 'yyn',
-        username: '测试',
-        initials: 'yyn',
-        token: 'test-token',
-      ),
+      const Account(memberId: 'yyn', username: '测试', token: 'test-token'),
     );
     groupStore.applyRaw({
       'groups': [],

@@ -45,13 +45,25 @@ class _FakeApi extends Api {
   DeleteOutcome Function(String remoteId, int baseVersion)? onDelete;
 
   @override
-  Future<PullData> pull({
-    required String group,
-    required int since,
+  Future<Map<String, PullData>> pullAll({
+    required Map<String, int> cursors,
     required String epoch,
   }) async {
-    return pullData ??
+    final data =
+        pullData ??
         const PullData(items: [], rev: 0, epoch: 'e', full: false, now: 1);
+    return {
+      for (final group in cursors.keys)
+        group: PullData(
+          items: data.items
+              .where((e) => e.groupId.isEmpty || e.groupId == group)
+              .toList(growable: false),
+          rev: data.rev,
+          epoch: data.epoch,
+          full: data.full,
+          now: data.now,
+        ),
+    };
   }
 
   @override
@@ -112,12 +124,7 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await accountStore.signIn(
-      const Account(
-        memberId: 'yyn',
-        username: '测试',
-        initials: 'yyn',
-        token: 'test-token',
-      ),
+      const Account(memberId: 'yyn', username: '测试', token: 'test-token'),
     );
     groupStore.applyRaw({
       'groups': [
@@ -167,7 +174,7 @@ void main() {
 
     final again = await _store(dir);
     expect(again.blocks.map((e) => e.title), ['早', '晚']);
-    expect(again.isUploaded(later.id), isFalse);
+    expect(again.entryOf(later.id)!.uploaded, isFalse);
     expect(again.entryOf(later.id)!.syncIds, isEmpty);
 
     await again.delete(later.id);
@@ -176,122 +183,13 @@ void main() {
     expect(third.blocks.map((e) => e.title), ['早']);
   });
 
-  test('2.0.0 的单群数据迁移成多群绑定；没上传的变成本地公告', () async {
-    final dir = await Directory.systemTemp.createTemp('haowai-migrate-');
-    addTearDown(() => dir.delete(recursive: true));
-
-    final file = File('${dir.path}/board.json');
-    await file.writeAsString(
-      jsonEncode({
-        'schema': 5,
-        'device': 'dev',
-        'order': ['aaaaaaaa', 'bbbbbbbb'],
-        'blocks': [
-          {
-            'id': 'aaaaaaaa',
-            'title': '已上云',
-            'body': '',
-            'times': [
-              {'start': 1000, 'end': 0, 'note': ''},
-            ],
-            'images': <String>[],
-            'source': '',
-            'links': <Map<String, dynamic>>[],
-            'version': 3,
-            'uploaded': true,
-            'dirty': false,
-            'updatedAt': 100,
-            'updatedBy': 'dev',
-            'deleted': false,
-            'detached': false,
-            'groupId': 'public',
-            'authorId': 'yyn',
-          },
-          {
-            'id': 'bbbbbbbb',
-            'title': '只在本地',
-            'body': '',
-            'times': [
-              {'start': 2000, 'end': 0, 'note': ''},
-            ],
-            'images': <String>[],
-            'source': '',
-            'links': <Map<String, dynamic>>[],
-            'version': 0,
-            'uploaded': false,
-            'dirty': false,
-            'updatedAt': 0,
-            'updatedBy': '',
-            'deleted': false,
-            'detached': false,
-            'groupId': 'g609',
-          },
-        ],
-      }),
-    );
-
-    final store = await _store(dir);
-    final synced = store.entryOf('aaaaaaaa')!;
-    expect(synced.syncIds, {'public': 'aaaaaaaa'});
-    expect(synced.versionFor('public'), 3);
-    expect(synced.uploaded, isTrue);
-    final local = store.entryOf('bbbbbbbb')!;
-    expect(local.syncIds, isEmpty);
-    expect(local.uploaded, isFalse);
-  });
-
-  test('1.5 的旧 prefs 不再恢复公告，加载后会被清掉', () async {
-    final dir = await Directory.systemTemp.createTemp('haowai-legacy-');
-    addTearDown(() => dir.delete(recursive: true));
-
-    final cache = jsonEncode({
-      'rev': 7,
-      'items': [
-        {
-          'id': '0123456789',
-          'title': '旧公告',
-          'body': '正文',
-          'times': [
-            {'start': 1000, 'end': 0, 'note': ''},
-          ],
-          'images': <String>[],
-          'source': '',
-          'links': <Map<String, dynamic>>[],
-        },
-      ],
-    });
-    SharedPreferences.setMockInitialValues({
-      'cache_blocks_v1': cache,
-      'local_order_v1': <String>['0123456789'],
-    });
-
-    final file = File('${dir.path}/board.json');
-    await file.writeAsString(
-      jsonEncode({
-        'schema': 2,
-        'device': 'dev',
-        'cursor': 0,
-        'epoch': '',
-        'order': <String>[],
-        'blocks': <Map<String, dynamic>>[],
-      }),
-    );
-
-    final store = await _store(dir);
-    expect(store.blocks, isEmpty);
-    final prefs = await SharedPreferences.getInstance();
-    expect(prefs.containsKey('cache_blocks_v1'), isFalse);
-    expect(prefs.containsKey('local_order_v1'), isFalse);
-  });
-
   test('加载时选最新的可解析文件：新的 .tmp 优先于旧的 board.json', () async {
     final dir = await Directory.systemTemp.createTemp('haowai-latest-');
     addTearDown(() => dir.delete(recursive: true));
 
     String board(String title) => jsonEncode({
-      'schema': 2,
+      'schema': 8,
       'device': 'dev',
-      'cursor': 0,
       'epoch': '',
       'order': <String>[],
       'blocks': [
@@ -330,7 +228,7 @@ void main() {
     final file = File('${dir.path}/board.json');
     await file.writeAsString(
       jsonEncode({
-        'schema': 8,
+        'schema': 9,
         'device': 'future',
         'blocks': <Map<String, dynamic>>[],
       }),
@@ -341,7 +239,7 @@ void main() {
     expect(store.saveError, contains('更高版本'));
     expect(store.readOnly, isTrue);
     expect(
-      dir.listSync().whereType<File>().any((f) => f.path.contains('.newer-8-')),
+      dir.listSync().whereType<File>().any((f) => f.path.contains('.newer-9-')),
       isTrue,
     );
 
@@ -413,7 +311,6 @@ void main() {
 
     expect(store.blocks, isEmpty);
     expect(store.entryOf(block.id), isNull);
-    expect(store.deletingEntries, isEmpty);
 
     final api = _FakeApi();
     final engine = SyncEngine(store: store, api: api, cloud: cloud);

@@ -37,7 +37,7 @@ class _ProfilePageState extends State<ProfilePage> {
     accountStore.addListener(_refresh);
     popupInbox.addListener(_refresh);
     if (accountStore.online) {
-      groupStore.load(force: true);
+      groupStore.load(force: true, maxAge: const Duration(seconds: 30));
       popupInbox.load();
     }
   }

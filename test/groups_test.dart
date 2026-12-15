@@ -84,7 +84,7 @@ void main() {
     expect(group.memberList.first.isOwner, isTrue);
     expect(group.invites.single.username, '');
     expect(group.invites.single.realName, '王梓璇');
-    expect(group.invites.single.newMember, isTrue);
+    expect(group.memberNames, ['测试', '聂鑫']);
     expect(groupStore.discover.single.invited, isTrue);
     expect(groupStore.invites.single.inviter, '测试');
     expect(groupStore.messages.single.body, '测试（杨一诺）同意了你的邀请');
@@ -115,19 +115,13 @@ void main() {
     expect(exists.exists, isTrue);
     expect(exists.memberId, 'yyn');
     expect(invited.invited, isTrue);
-    expect(invited.newMember, isTrue);
     expect(notFound.notFound, isTrue);
     expect(notFound.realName, '没有这个人');
   });
 
   test('public_blocked 随群组数据解析、写入缓存并在重置时清空', () async {
     await accountStore.signIn(
-      const Account(
-        memberId: 'yyn',
-        username: '测试',
-        initials: 'yyn',
-        token: 'test-token',
-      ),
+      const Account(memberId: 'yyn', username: '测试', token: 'test-token'),
     );
     addTearDown(accountStore.clear);
     final api = _FakeGroupsApi()

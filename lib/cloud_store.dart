@@ -121,10 +121,20 @@ class CloudStore extends ChangeNotifier {
   Future<void> _queue = Future.value();
   bool _saveScheduled = false;
   bool _readOnly = false;
+  bool _dirty = false;
+  int _revision = 0;
 
   bool get loaded => _loaded;
+  bool get dirty => _dirty;
+  int get revision => _revision;
   List<CloudEntry> get entries => List.unmodifiable(_entries.values);
   CloudEntry? entryOf(String id) => _entries[id];
+
+  @override
+  void notifyListeners() {
+    _revision++;
+    super.notifyListeners();
+  }
 
   Future<void> load() async {
     if (_loaded) return;
@@ -166,33 +176,12 @@ class CloudStore extends ChangeNotifier {
         _entries[entry.id] = entry;
       } catch (_) {}
     }
-    // 1.x 的云端镜像没有群；旧数据重放
-    if (schema < 2) {
-      for (final e in _entries.values) {
-        if (e.groupId.isNotEmpty) continue;
-        _entries[e.id] = CloudEntry(
-          id: e.id,
-          block: e.block,
-          version: e.version,
-          updatedAt: e.updatedAt,
-          updatedBy: e.updatedBy,
-          deleted: e.deleted,
-          announcementId: e.announcementId,
-          groupId: 'g609',
-          authorId: e.authorId,
-          author: e.author,
-          allowOthers: e.allowOthers,
-          originId: e.originId,
-          groupName: e.groupName,
-          updatedByName: e.updatedByName,
-          createdAt: e.createdAt,
-        );
-      }
-    }
   }
 
   // 把一次拉取的结果合并进镜像；deleted 行也保留，用来提示“云端已删除”
   void applyPull(PullData data) {
+    if (data.items.isEmpty) return;
+    _dirty = true;
     for (final rb in data.items) {
       if (rb.id.isEmpty) continue;
       _entries[rb.id] = CloudEntry.fromRemote(rb);
@@ -202,54 +191,31 @@ class CloudStore extends ChangeNotifier {
   void putRemote(RemoteBlock rb) {
     if (rb.id.isEmpty) return;
     _entries[rb.id] = CloudEntry.fromRemote(rb);
-  }
-
-  // 本机成功推上去之后，镜像立刻对齐，不用等下一次拉取
-  void notePush(
-    Block block,
-    int version,
-    int updatedAt,
-    String updatedBy, {
-    String groupId = '',
-    String authorId = '',
-    String author = '',
-    bool allowOthers = true,
-    String updatedByName = '',
-    int createdAt = 0,
-  }) {
-    _entries[block.id] = CloudEntry(
-      id: block.id,
-      block: block,
-      version: version,
-      updatedAt: updatedAt,
-      updatedBy: updatedBy,
-      deleted: false,
-      announcementId: block.id,
-      groupId: groupId,
-      authorId: authorId,
-      author: author,
-      allowOthers: allowOthers,
-      updatedByName: updatedByName,
-      createdAt: createdAt,
-    );
+    _dirty = true;
   }
 
   void forget(String id) {
-    _entries.remove(id);
+    if (_entries.remove(id) != null) _dirty = true;
   }
 
   // 某个群全量同步/换代时只清这个群的镜像
   void removeGroup(String groupId) {
+    final before = _entries.length;
     _entries.removeWhere((_, e) => e.groupId == groupId);
+    if (_entries.length != before) _dirty = true;
   }
 
   // 没有本地对应公告的墓碑没有展示意义，顺手清掉
   void pruneTombstones(bool Function(CloudEntry entry) keep) {
+    final before = _entries.length;
     _entries.removeWhere((_, e) => e.deleted && !keep(e));
+    if (_entries.length != before) _dirty = true;
   }
 
   void clear() {
+    if (_entries.isEmpty) return;
     _entries.clear();
+    _dirty = true;
   }
 
   // 把未来版本的镜像挪到一边，避免后面的保存覆盖它；挪不动就保持只读
@@ -264,6 +230,7 @@ class CloudStore extends ChangeNotifier {
   }
 
   Future<void> commit() async {
+    if (!_dirty) return;
     notifyListeners();
     await _save();
   }
@@ -277,6 +244,7 @@ class CloudStore extends ChangeNotifier {
       final file = _file;
       final tmp = _tmp;
       if (file == null || tmp == null) return;
+      _dirty = false;
       try {
         final raw = jsonEncode({
           'schema': _schema,
@@ -286,7 +254,7 @@ class CloudStore extends ChangeNotifier {
         await tmp.writeAsString(raw, flush: true);
         await tmp.rename(file.path);
       } catch (_) {
-        // 云端镜像只影响展示，写失败不影响本机公告
+        _dirty = true;
       }
     });
     return _queue;

@@ -107,7 +107,6 @@ class _OnboardingPageState extends State<OnboardingPage> {
     final account = Account(
       memberId: (member['id'] as String?) ?? '',
       username: (member['username'] as String?) ?? fallbackName,
-      initials: (member['initials'] as String?) ?? '',
       token: token,
     );
     await accountStore.signIn(account);

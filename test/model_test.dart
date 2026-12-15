@@ -65,16 +65,6 @@ void main() {
     expect(back.times.first.label, '报名时间');
     expect(back.hasLink, isTrue);
     expect(back.linkLabel, '通知');
-
-    // 1.5.x 的旧缓存只有 sort_time 时也能读出来
-    final old = Block.fromJson({
-      'id': 'x',
-      'title': 't',
-      'body': '',
-      'sort_time': 1,
-    });
-    expect(old.body, '');
-    expect(old.times.single.start, 1);
   });
 
   test('链接说明为空时显示「相关链接」', () {

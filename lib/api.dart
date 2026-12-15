@@ -16,7 +16,7 @@ const kDefaultServer = String.fromEnvironment(
 const kAppKey = String.fromEnvironment('APP_KEY');
 
 // 全局唯一实例；页面也各自持有同一个 baseUrl 的 Api
-final appApi = _RemoteApi(kDefaultServer);
+final appApi = Api(kDefaultServer);
 
 String _imageContentType(String name) {
   if (name.endsWith('.png')) return 'image/png';
@@ -336,29 +336,6 @@ class Api {
     return _map(r);
   }
 
-  Future<Map<String, dynamic>> lookupGroup(String code) async {
-    final r = await _send(
-      () => _client.post(
-        _u('/api/groups/lookup'),
-        headers: _headers(json: true),
-        body: jsonEncode({'code': code}),
-      ),
-    );
-    return _map(r);
-  }
-
-  Future<void> requestGroup(String id, {String code = ''}) async {
-    final r = await _send(
-      () => _client.post(
-        _u('/api/groups/$id/request'),
-        headers: _headers(json: true),
-        body: jsonEncode({'code': code}),
-      ),
-    );
-    final data = _body(r);
-    if (!_ok(r)) _fail(r, data);
-  }
-
   Future<Map<String, dynamic>> lookupInviteMembers(
     String groupId,
     String name,
@@ -502,52 +479,41 @@ class Api {
     required Map<String, int> cursors,
     required String epoch,
   }) async {
-    final out = <String, PullData>{};
-    await Future.wait(
-      cursors.entries.map((entry) async {
-        out[entry.key] = await pull(
-          group: entry.key,
-          since: entry.value,
-          epoch: epoch,
-        );
-      }),
-    );
-    return out;
-  }
-
-  // 增量拉取某个群；items 里包含墓碑
-  Future<PullData> pull({
-    required String group,
-    required int since,
-    required String epoch,
-  }) async {
+    if (cursors.isEmpty) return {};
+    final c = Uri.encodeQueryComponent(jsonEncode(cursors));
     final e = Uri.encodeQueryComponent(epoch);
-    final g = Uri.encodeQueryComponent(group);
     final r = await _send(
-      () => _client.get(
-        _u('/api/blocks?group=$g&since=$since&epoch=$e'),
-        headers: _headers(),
-      ),
+      () =>
+          _client.get(_u('/api/sync?cursors=$c&epoch=$e'), headers: _headers()),
     );
     final data = _body(r);
     if (!_ok(r)) _fail(r, data);
     if (data is! Map<String, dynamic>) {
       throw ApiException('服务器返回了看不懂的内容');
     }
-    final raw = (data['items'] as List?) ?? const [];
-    final items = raw
+    final rawItems = (data['items'] as List?) ?? const [];
+    final items = rawItems
         .whereType<Map>()
         .map((e) => RemoteBlock.fromJson(Map<String, dynamic>.from(e)))
         .toList(growable: false);
-    return PullData(
-      items: items,
-      rev: (data['rev'] as num?)?.toInt() ?? 0,
-      epoch: (data['epoch'] as String?) ?? '',
-      full: (data['full'] as bool?) ?? false,
-      now:
-          (data['now'] as num?)?.toInt() ??
-          DateTime.now().millisecondsSinceEpoch ~/ 1000,
-    );
+    final revsRaw = data['revs'];
+    final fullRaw = data['full'];
+    final epochOut = (data['epoch'] as String?) ?? '';
+    final now =
+        (data['now'] as num?)?.toInt() ??
+        DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final out = <String, PullData>{};
+    for (final group in cursors.keys) {
+      if (revsRaw is! Map || !revsRaw.containsKey(group)) continue;
+      out[group] = PullData(
+        items: items.where((e) => e.groupId == group).toList(growable: false),
+        rev: (revsRaw[group] as num?)?.toInt() ?? 0,
+        epoch: epochOut,
+        full: fullRaw is Map && fullRaw[group] == true,
+        now: now,
+      );
+    }
+    return out;
   }
 
   // 按服务端 id 写入某个群；baseVersion 是这个群里的已知版本，0 表示新行
@@ -721,51 +687,5 @@ class Api {
     );
     if (!_ok(r)) throw ApiException('图片下载失败');
     return r.bodyBytes;
-  }
-}
-
-class _RemoteApi extends Api {
-  _RemoteApi(super.baseUrl);
-
-  @override
-  Future<Map<String, PullData>> pullAll({
-    required Map<String, int> cursors,
-    required String epoch,
-  }) async {
-    if (cursors.isEmpty) return {};
-    final c = Uri.encodeQueryComponent(jsonEncode(cursors));
-    final e = Uri.encodeQueryComponent(epoch);
-    final r = await _send(
-      () =>
-          _client.get(_u('/api/sync?cursors=$c&epoch=$e'), headers: _headers()),
-    );
-    final data = _body(r);
-    if (!_ok(r)) _fail(r, data);
-    if (data is! Map<String, dynamic>) {
-      throw ApiException('服务器返回了看不懂的内容');
-    }
-    final rawItems = (data['items'] as List?) ?? const [];
-    final items = rawItems
-        .whereType<Map>()
-        .map((e) => RemoteBlock.fromJson(Map<String, dynamic>.from(e)))
-        .toList(growable: false);
-    final revsRaw = data['revs'];
-    final fullRaw = data['full'];
-    final epochOut = (data['epoch'] as String?) ?? '';
-    final now =
-        (data['now'] as num?)?.toInt() ??
-        DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final out = <String, PullData>{};
-    for (final group in cursors.keys) {
-      if (revsRaw is! Map || !revsRaw.containsKey(group)) continue;
-      out[group] = PullData(
-        items: items.where((e) => e.groupId == group).toList(growable: false),
-        rev: (revsRaw[group] as num?)?.toInt() ?? 0,
-        epoch: epochOut,
-        full: fullRaw is Map && fullRaw[group] == true,
-        now: now,
-      );
-    }
-    return out;
   }
 }

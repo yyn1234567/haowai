@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'theme.dart';
@@ -17,6 +18,8 @@ class ImageStore {
 
   static const _maxEntries = 32;
   static const _maxBytes = 48 * 1024 * 1024;
+  static const _uploadedKey = 'uploaded_images_v1';
+  static const _maxUploaded = 2000;
 
   // 服务端和客户端都用十六进制文件名；老的 10 位名字继续有效
   static final _nameRe = RegExp(r'^[0-9a-f]{10,32}\.(jpg|png|webp)$');
@@ -24,10 +27,42 @@ class ImageStore {
   final _mem = <String, Uint8List>{};
   final _order = <String>[];
   final _inflight = <String, Future<Uint8List?>>{};
+  final Set<String> _uploaded = <String>{};
+  Future<void>? _uploadedLoading;
   int _bytes = 0;
   Directory? _dir;
 
   String _key(Api api, String name) => '${api.baseUrl}|$name';
+
+  Future<void> _ensureUploadedLoaded() => _uploadedLoading ??= _readUploaded();
+
+  Future<void> _readUploaded() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(_uploadedKey) ?? const [];
+      _uploaded.addAll(saved);
+      while (_uploaded.length > _maxUploaded) {
+        _uploaded.remove(_uploaded.first);
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> isUploaded(Api api, String name) async {
+    await _ensureUploadedLoaded();
+    return _uploaded.contains(_key(api, name));
+  }
+
+  Future<void> markUploaded(Api api, String name) async {
+    await _ensureUploadedLoaded();
+    if (!_uploaded.add(_key(api, name))) return;
+    while (_uploaded.length > _maxUploaded) {
+      _uploaded.remove(_uploaded.first);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_uploadedKey, _uploaded.toList());
+    } catch (_) {}
+  }
 
   Future<Directory?> _dirOrCreate() async {
     try {
@@ -157,27 +192,6 @@ class ImageStore {
       }
     } catch (_) {}
     return removed;
-  }
-
-  // 1.5.x 的图片缓存在临时目录；升级后复制到正式目录，避免被系统清掉
-  Future<void> migrateFromTemp() async {
-    try {
-      final tmp = await getTemporaryDirectory();
-      final src = Directory('${tmp.path}${Platform.pathSeparator}images');
-      if (!await src.exists()) return;
-      final dst = await _dirOrCreate();
-      if (dst == null) return;
-      await for (final e in src.list(followLinks: false)) {
-        if (e is! File) continue;
-        final name = e.path.split(Platform.pathSeparator).last;
-        if (!_nameRe.hasMatch(name)) continue;
-        final target = File('${dst.path}${Platform.pathSeparator}$name');
-        if (await target.exists()) continue;
-        try {
-          await e.copy(target.path);
-        } catch (_) {}
-      }
-    } catch (_) {}
   }
 
   void _put(String key, Uint8List bytes) {

@@ -39,21 +39,18 @@ class GroupInvite {
     required this.memberId,
     required this.username,
     this.realName = '',
-    this.newMember = false,
     this.createdAt = 0,
   });
 
   final String memberId;
   final String username;
   final String realName;
-  final bool newMember;
   final int createdAt;
 
   factory GroupInvite.fromJson(Map<String, dynamic> j) => GroupInvite(
     memberId: (j['member_id'] as String?) ?? '',
     username: (j['username'] as String?) ?? '',
     realName: (j['real_name'] as String?) ?? '',
-    newMember: ((j['new_member'] as num?)?.toInt() ?? 0) != 0,
     createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
   );
 
@@ -61,7 +58,6 @@ class GroupInvite {
     'member_id': memberId,
     'username': username,
     'real_name': realName,
-    'new_member': newMember ? 1 : 0,
     'created_at': createdAt,
   };
 }
@@ -73,7 +69,6 @@ class InviteResult {
     required this.status,
     this.memberId = '',
     this.username = '',
-    this.newMember = false,
   });
 
   final String name;
@@ -81,7 +76,6 @@ class InviteResult {
   final String status;
   final String memberId;
   final String username;
-  final bool newMember;
 
   bool get invited => status == 'invited';
   bool get exists => status == 'exists';
@@ -93,7 +87,6 @@ class InviteResult {
     status: (j['status'] as String?) ?? 'not_found',
     memberId: (j['member_id'] as String?) ?? '',
     username: (j['username'] as String?) ?? '',
-    newMember: ((j['new_member'] as num?)?.toInt() ?? 0) != 0,
   );
 }
 
@@ -107,9 +100,7 @@ class GroupInfo {
     this.creator = '',
     this.role = 'member',
     this.visible = true,
-    this.code = '',
     this.members = 0,
-    this.memberNames = const [],
     this.memberList = const [],
     this.invites = const [],
     this.createdAt = 0,
@@ -129,11 +120,12 @@ class GroupInfo {
   final String role;
   final bool visible;
 
-  final String code;
   final int members;
 
-  // 群成员昵称，进来时服务端一起给
-  final List<String> memberNames;
+  List<String> get memberNames => [
+    for (final m in memberList)
+      if (m.username.isNotEmpty) m.username,
+  ];
 
   // 群成员 id + 昵称，群主移除成员时用
   final List<GroupMember> memberList;
@@ -175,11 +167,7 @@ class GroupInfo {
       creator: (j['creator'] as String?) ?? '',
       role: (j['role'] as String?) ?? 'member',
       visible: (j['visible'] as bool?) ?? true,
-      code: (j['code'] as String?) ?? '',
       members: (j['members'] as num?)?.toInt() ?? 0,
-      memberNames: ((j['member_names'] as List?) ?? const [])
-          .whereType<String>()
-          .toList(growable: false),
       memberList: memberList,
       invites: invites,
       createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
@@ -198,9 +186,7 @@ class GroupInfo {
     'creator': creator,
     'role': role,
     'visible': visible,
-    'code': code,
     'members': members,
-    'member_names': memberNames,
     'member_list': memberList.map((e) => e.toJson()).toList(),
     'invites': invites.map((e) => e.toJson()).toList(),
     'created_at': createdAt,
@@ -371,6 +357,10 @@ class GroupStore extends ChangeNotifier {
   bool _loading = false;
   Future<void>? _loadingFuture;
   String? _error;
+  String? _cacheRaw;
+  DateTime? _lastNetworkLoad;
+  int _generation = 0;
+  int _revision = 0;
 
   // 上次快照里“申请中”的群：下次看到它变成已加入，就在首页提示已通过
   final Map<String, String> _pendingWatch = {};
@@ -389,6 +379,13 @@ class GroupStore extends ChangeNotifier {
   bool get loaded => _loaded;
   bool get loading => _loading;
   String? get error => _error;
+  int get revision => _revision;
+
+  @override
+  void notifyListeners() {
+    _revision++;
+    super.notifyListeners();
+  }
 
   // 首页取走“已通过”的提示后清空，避免重复弹
   List<GroupInfo> takeApproved() {
@@ -427,7 +424,7 @@ class GroupStore extends ChangeNotifier {
       _incoming.length +
       _messages.where((m) => !m.read).length;
 
-  Future<void> load({bool force = false}) {
+  Future<void> load({bool force = false, Duration? maxAge}) {
     if (!accountStore.online) {
       _clear();
       _loaded = true;
@@ -438,6 +435,12 @@ class GroupStore extends ChangeNotifier {
     final running = _loadingFuture;
     if (running != null) return running;
     if (_loaded && !force) return Future<void>.value();
+    final last = _lastNetworkLoad;
+    if (maxAge != null &&
+        last != null &&
+        DateTime.now().difference(last) < maxAge) {
+      return Future<void>.value();
+    }
     final future = _load();
     _loadingFuture = future;
     return future.whenComplete(() => _loadingFuture = null);
@@ -450,27 +453,46 @@ class GroupStore extends ChangeNotifier {
 
   Future<void> _load() async {
     await _ensureWatchLoaded();
+    final generation = _generation;
+    final wasLoaded = _loaded;
+    final hadError = _error != null;
     _loading = true;
     _error = null;
-    notifyListeners();
     try {
       final raw = await _client.groups();
-      applyRaw(raw);
+      if (generation != _generation) {
+        _loading = false;
+        _loaded = true;
+        return;
+      }
+      final changed = applyRaw(raw, notify: false, network: true);
       await _saveCache();
+      _loading = false;
+      _loaded = true;
+      if (changed || !wasLoaded || hadError) notifyListeners();
     } on ApiException catch (e) {
       _error = e.message;
       if (_groups.isEmpty) await _loadCache();
+      _loading = false;
+      _loaded = true;
+      notifyListeners();
     } catch (e) {
       _error = '$e';
       if (_groups.isEmpty) await _loadCache();
+      _loading = false;
+      _loaded = true;
+      notifyListeners();
     }
-    _loading = false;
-    _loaded = true;
-    notifyListeners();
   }
 
   // 登录接口已经带回群组数据时直接套用，省一次请求
-  void applyRaw(Map<String, dynamic> raw) {
+  bool applyRaw(
+    Map<String, dynamic> raw, {
+    bool notify = true,
+    bool network = false,
+  }) {
+    final before = _cacheJson();
+    final watchBefore = jsonEncode(_pendingWatch);
     final groups = (raw['groups'] as List?) ?? const [];
     final discover = (raw['discover'] as List?) ?? const [];
     final pending = (raw['pending'] as List?) ?? const [];
@@ -520,10 +542,13 @@ class GroupStore extends ChangeNotifier {
     for (final g in _pending) {
       _pendingWatch[g.id] = g.name;
     }
-    unawaited(_saveWatch());
+    if (jsonEncode(_pendingWatch) != watchBefore) unawaited(_saveWatch());
 
     _loaded = true;
-    notifyListeners();
+    if (network) _lastNetworkLoad = DateTime.now();
+    final changed = _cacheJson() != before;
+    if (notify && changed) notifyListeners();
+    return changed;
   }
 
   Future<void> _ensureWatchLoaded() async {
@@ -606,6 +631,7 @@ class GroupStore extends ChangeNotifier {
 
   Future<void> markMessagesRead() async {
     if (!_messages.any((m) => !m.read)) return;
+    _generation++;
     _messages = _messages
         .map((m) => m.read ? m : m.markRead())
         .toList(growable: false);
@@ -618,14 +644,10 @@ class GroupStore extends ChangeNotifier {
 
   Future<void> clearMessages() async {
     await _client.clearMessages();
+    _generation++;
     _messages = const [];
     await _saveCache();
     notifyListeners();
-  }
-
-  Future<void> requestJoin(String id, {String code = ''}) async {
-    await _client.requestGroup(id, code: code);
-    await load(force: true);
   }
 
   Future<void> approve(JoinRequestItem item) async {
@@ -643,6 +665,7 @@ class GroupStore extends ChangeNotifier {
     if (i >= 0) {
       final old = _groups[i];
       final next = List<GroupInfo>.of(_groups);
+      _generation++;
       next[i] = GroupInfo(
         id: old.id,
         name: old.name,
@@ -651,9 +674,7 @@ class GroupStore extends ChangeNotifier {
         creator: old.creator,
         role: old.role,
         visible: visible,
-        code: old.code,
         members: old.members,
-        memberNames: old.memberNames,
         memberList: old.memberList,
         invites: old.invites,
         createdAt: old.createdAt,
@@ -686,9 +707,11 @@ class GroupStore extends ChangeNotifier {
 
   // 退出登录 / 离线模式：不能把上一个账号的群组留在界面上
   void reset() {
+    _generation++;
     _clear();
     _loaded = false;
     _error = null;
+    _lastNetworkLoad = null;
     notifyListeners();
   }
 
@@ -711,29 +734,32 @@ class GroupStore extends ChangeNotifier {
       if (raw == null || raw.isEmpty) return;
       final obj = jsonDecode(raw);
       if (obj is! Map) return;
+      _cacheRaw = raw;
       applyRaw(Map<String, dynamic>.from(obj));
     } catch (_) {}
   }
 
   Future<void> _saveCache() async {
     try {
+      final raw = _cacheJson();
+      if (raw == _cacheRaw) return;
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        _cacheKey,
-        jsonEncode({
-          'groups': _groups.map((e) => e.toJson()).toList(),
-          'discover': _discover.map((e) => e.toJson()).toList(),
-          'pending': _pending.map((e) => e.toJson()).toList(),
-          'incoming': _incoming.map((e) => e.toJson()).toList(),
-          'invites': _invites.map((e) => e.toJson()).toList(),
-          'messages': _messages.map((e) => e.toJson()).toList(),
-          'group_limit': _groupLimit,
-          'owned_groups': _ownedGroups,
-          'public_blocked': _publicBlocked,
-        }),
-      );
+      await prefs.setString(_cacheKey, raw);
+      _cacheRaw = raw;
     } catch (_) {}
   }
+
+  String _cacheJson() => jsonEncode({
+    'groups': _groups.map((e) => e.toJson()).toList(),
+    'discover': _discover.map((e) => e.toJson()).toList(),
+    'pending': _pending.map((e) => e.toJson()).toList(),
+    'incoming': _incoming.map((e) => e.toJson()).toList(),
+    'invites': _invites.map((e) => e.toJson()).toList(),
+    'messages': _messages.map((e) => e.toJson()).toList(),
+    'group_limit': _groupLimit,
+    'owned_groups': _ownedGroups,
+    'public_blocked': _publicBlocked,
+  });
 }
 
 final groupStore = GroupStore();

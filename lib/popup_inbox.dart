@@ -5,7 +5,7 @@ import 'api.dart';
 import 'board_store.dart';
 import 'popup_flow.dart';
 
-// 消息中心里的重要弹窗：存在期间一直保留，可以反复打开
+// 当前设备可见的弹窗：重要弹窗进消息中心，普通弹窗只在启动时弹出
 class PopupInbox extends ChangeNotifier {
   PopupInbox([this._api, this._deviceId]);
 
@@ -16,9 +16,11 @@ class PopupInbox extends ChangeNotifier {
   bool _loaded = false;
   Future<void>? _loading;
 
-  List<PopupItem> get items => _items;
+  List<PopupItem> get items =>
+      _items.where((e) => e.important).toList(growable: false);
+  List<PopupItem> get allItems => _items;
   bool get loaded => _loaded;
-  int get unreadCount => _items.where((e) => !e.read).length;
+  int get unreadCount => _items.where((e) => e.important && !e.read).length;
 
   String get _device => _deviceId?.call() ?? boardStore.deviceId;
 
@@ -47,7 +49,6 @@ class PopupInbox extends ChangeNotifier {
       final raw = await (_api ?? appApi).popups(device: _device, inbox: true);
       final items =
           raw
-              .where((e) => e.important)
               .map(
                 (e) => e.read || popupReads.isRead(e.id) ? e.markedRead() : e,
               )

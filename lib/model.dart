@@ -140,37 +140,25 @@ class Block {
 
   factory Block.fromJson(Map<String, dynamic> j) {
     final rawTimes = j['times'];
-    var times = <BlockTime>[];
+    final times = <BlockTime>[];
     if (rawTimes is List) {
-      times = rawTimes
-          .whereType<Map>()
-          .map((e) => BlockTime.fromJson(Map<String, dynamic>.from(e)))
-          .toList(growable: false);
-    }
-    if (times.isEmpty) {
-      // 1.5.x 的本地缓存可能只有旧字段，只用于迁移
-      times = [
-        BlockTime(
-          start: (j['sort_time'] as num?)?.toInt() ?? 0,
-          end: (j['end_time'] as num?)?.toInt() ?? 0,
-          note: (j['time_note'] as String?) ?? '',
-        ),
-      ];
+      times.addAll(
+        rawTimes
+            .whereType<Map>()
+            .map((e) => BlockTime.fromJson(Map<String, dynamic>.from(e)))
+            .toList(growable: false),
+      );
     }
 
     final rawLinks = j['links'];
-    var links = <BlockLink>[];
+    final links = <BlockLink>[];
     if (rawLinks is List) {
-      links = rawLinks
-          .whereType<Map>()
-          .map((e) => BlockLink.fromJson(Map<String, dynamic>.from(e)))
-          .toList(growable: false);
-    }
-    if (links.isEmpty) {
-      final url = (j['link_url'] as String?) ?? '';
-      if (url.isNotEmpty) {
-        links = [BlockLink(text: (j['link_text'] as String?) ?? '', url: url)];
-      }
+      links.addAll(
+        rawLinks
+            .whereType<Map>()
+            .map((e) => BlockLink.fromJson(Map<String, dynamic>.from(e)))
+            .toList(growable: false),
+      );
     }
 
     return Block(

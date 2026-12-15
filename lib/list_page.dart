@@ -58,7 +58,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   int _serverOffset = 0;
 
   // 本机版本号
-  String _version = '2.0.4';
+  String _version = '2.0.5';
   String? _skippedVersion;
   bool _checkingUpdate = false;
   bool _booted = false;
@@ -356,9 +356,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   Future<void> _boot() async {
     _prefs = await SharedPreferences.getInstance();
-    try {
-      await _prefs.remove('server');
-    } catch (_) {}
 
     try {
       final info = await PackageInfo.fromPlatform();
@@ -370,7 +367,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     _loadCompleted();
     if (!boardStore.loaded) await boardStore.load();
     if (!cloudStore.loaded) await cloudStore.load();
-    await reminderStore.attachBlocks(boardStore.blocks);
     final calendarGranted = await Native.calendarPermission();
     if (calendarGranted) await reminderStore.markCalendarGranted();
     _reminderRev = reminderStore.calendarRevision;
@@ -411,28 +407,17 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     }
     // 老账号升级后补绑当前手机
     unawaited(_bindDevice());
-    unawaited(popupInbox.load(force: true));
     // 第一次同步显示「同步中」
-    final hadCachedGroups = groupStore.loaded;
-    final cachedVisible = groupStore.visibleIds.toSet();
     await _sync();
     if (!mounted) return;
-    if (hadCachedGroups) {
-      unawaited(
-        groupStore.load(force: true).then((_) {
-          if (!mounted) return;
-          if (!setEquals(groupStore.visibleIds.toSet(), cachedVisible)) {
-            unawaited(_sync(silent: true));
-          }
-        }),
-      );
-    }
     _showApprovedToasts();
     unawaited(_checkCalendarPermission(calendarGranted));
-    await PopupFlow(
-      api: _api,
-      device: boardStore.deviceId,
-    ).showPending(context);
+    await popupInbox.load();
+    if (!mounted) return;
+    await PopupFlow(api: _api, device: boardStore.deviceId).showPending(
+      context,
+      items: popupInbox.loaded ? popupInbox.allItems : null,
+    );
     await _checkUpdate();
   }
 
@@ -521,6 +506,15 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     if (!silent) _setStatus(AppStatus.connecting, autoClear: false);
     await syncEngine.sync();
     if (!mounted) return;
+    if (syncEngine.error == null) {
+      final visibleBefore = groupStore.visibleIds.toSet();
+      await groupStore.load(force: true, maxAge: const Duration(seconds: 30));
+      if (!mounted) return;
+      if (!setEquals(visibleBefore, groupStore.visibleIds.toSet())) {
+        await syncEngine.sync();
+        if (!mounted) return;
+      }
+    }
     if (syncEngine.serverNow > 0) {
       final localNow = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       _serverOffset = syncEngine.serverNow - localNow;
@@ -536,10 +530,10 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     setState(() {});
     if (syncEngine.error != null) {
       _failStreak++;
-      final minutes = 1 << (_failStreak - 1).clamp(0, 4);
-      _nextSyncAt = DateTime.now().add(
-        Duration(minutes: minutes > 4 ? 4 : minutes),
-      );
+      const retryMinutes = [1, 2, 4, 8, 15];
+      final minutes =
+          retryMinutes[(_failStreak - 1).clamp(0, retryMinutes.length - 1)];
+      _nextSyncAt = DateTime.now().add(Duration(minutes: minutes));
       _setStatus(
         isConnectionFailure(syncEngine.error)
             ? AppStatus.offline

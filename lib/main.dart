@@ -37,8 +37,6 @@ Future<void> main() async {
   ]);
   if (!accountStore.onboarded) await accountStore.enterOffline();
   if (accountStore.online) await groupStore.loadCache();
-  // 图片搬运/回收放到首帧之后，不影响启动
-  unawaited(ImageStore.instance.migrateFromTemp());
   runApp(const HaowaiApp());
   // 启动后回收没有被任何公告引用、且超过保护期的本地图片
   unawaited(

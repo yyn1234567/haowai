@@ -178,18 +178,26 @@ class PopupFlow {
   final Api api;
   final String device;
 
-  Future<void> showPending(BuildContext context) async {
+  Future<void> showPending(
+    BuildContext context, {
+    List<PopupItem>? items,
+  }) async {
     await popupReads.load();
-    List<PopupItem> items;
-    try {
-      items = await api.popups(device: device);
-    } catch (_) {
-      return;
+    var pending = items;
+    if (pending == null) {
+      try {
+        pending = await api.popups(device: device);
+      } catch (_) {
+        return;
+      }
     }
-    final ordered = [
-      ...items.where((e) => e.important),
-      ...items.where((e) => !e.important),
-    ];
+    final important =
+        pending.where((e) => e.important && !e.read).toList(growable: false)
+          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final normal =
+        pending.where((e) => !e.important && !e.read).toList(growable: false)
+          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final ordered = [...important, ...normal];
     for (final item in ordered) {
       if (!item.important && !popupSettings.showNormal) continue;
       if (!context.mounted) return;

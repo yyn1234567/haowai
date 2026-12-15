@@ -4,7 +4,6 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'model.dart';
@@ -70,8 +69,8 @@ class BlockBinding {
 
 // 本地一条公告 + 同步元数据
 //
-// 2.0.1 起一条公告可以同时同步到多个群：syncIds 保存每个群对应的服务端行 id，
-// syncVersions 保存每个群最后一次对齐的版本。本地新公告两个表都是空的
+// 一条公告可以同时同步到多个群：syncIds 保存每个群对应的服务端行 id，
+// syncVersions 保存每个群最后一次对齐的版本。本地新公告两个表都是空的。
 class StoredBlock {
   StoredBlock({
     required this.block,
@@ -80,9 +79,9 @@ class StoredBlock {
     this.dirty = false,
     this.updatedAt = 0,
     this.updatedBy = '',
-    this.deleted = false,
     this.authorId = '',
     this.originId = '',
+    this.localOnly = false,
     String announcementId = '',
     Set<String>? conflictGroups,
   }) : syncIds = syncIds ?? <String, String>{},
@@ -103,10 +102,12 @@ class StoredBlock {
 
   int updatedAt;
   String updatedBy;
-  bool deleted;
 
   // 发布者成员 id；空表示本机新建（自己）
   String authorId;
+
+  // 本机主动只保留在本地，不再自动认领云端行
+  bool localOnly;
 
   // 转存自哪条云端公告（服务端行 id）；用来在云端页去重
   String originId;
@@ -141,8 +142,8 @@ class StoredBlock {
     'dirty': dirty,
     'updatedAt': updatedAt,
     'updatedBy': updatedBy,
-    'deleted': deleted,
     'authorId': authorId,
+    'localOnly': localOnly,
     'originId': originId,
     'announcementId': announcementId,
     'conflictGroups': conflictGroups.toList(),
@@ -168,16 +169,6 @@ class StoredBlock {
         }
       });
     }
-    // 2.0.0 及更早：一条公告只属于一个群
-    if (ids.isEmpty) {
-      final oldUploaded = j['uploaded'] == true;
-      final oldGroup = (j['groupId'] as String?) ?? '';
-      final oldDetached = j['detached'] == true;
-      if (oldUploaded && oldGroup.isNotEmpty && !oldDetached) {
-        ids[oldGroup] = block.id;
-        versions[oldGroup] = (j['version'] as num?)?.toInt() ?? 0;
-      }
-    }
     for (final k in ids.keys.toList()) {
       versions.putIfAbsent(k, () => 0);
     }
@@ -188,19 +179,13 @@ class StoredBlock {
       dirty: (j['dirty'] as bool?) ?? false,
       updatedAt: (j['updatedAt'] as num?)?.toInt() ?? 0,
       updatedBy: (j['updatedBy'] as String?) ?? '',
-      deleted: (j['deleted'] as bool?) ?? false,
       authorId: (j['authorId'] as String?) ?? '',
       originId: (j['originId'] as String?) ?? '',
-      announcementId:
-          (j['announcementId'] as String?) ??
-          (j['announcement_id'] as String?) ??
-          '',
-      conflictGroups:
-          (((j['conflictGroups'] as List?) ??
-                  (j['conflict_groups'] as List?) ??
-                  const [])
-              .whereType<String>()
-              .toSet()),
+      localOnly: (j['localOnly'] as bool?) ?? false,
+      announcementId: (j['announcementId'] as String?) ?? '',
+      conflictGroups: (((j['conflictGroups'] as List?) ?? const []))
+          .whereType<String>()
+          .toSet(),
     );
   }
 }
@@ -211,14 +196,7 @@ class BoardStore extends ChangeNotifier {
 
   final File? _fileOverride;
 
-  static const _schema = 7;
-
-  //2.0.1 起没有绑定群的一律算本地公告
-  static const legacyGroupId = 'g609';
-
-  // 1.5.x 的本地缓存键；现在只在新版本第一次成功加载后清掉，不再读取
-  static const _legacyCacheKey = 'cache_blocks_v1';
-  static const _legacyOrderKey = 'local_order_v1';
+  static const _schema = 8;
 
   static const _maxConflicts = 20;
 
@@ -239,13 +217,20 @@ class BoardStore extends ChangeNotifier {
   String? _saveError;
   int _saveErrorSeq = 0;
   bool _blockWrites = false;
+  int _revision = 0;
 
   final List<ConflictCopy> _conflicts = [];
 
   bool get loaded => _loaded;
-  int get cursor => cursorFor(legacyGroupId);
   String get epoch => _epoch;
   String get deviceId => _deviceId;
+  int get revision => _revision;
+
+  @override
+  void notifyListeners() {
+    _revision++;
+    super.notifyListeners();
+  }
 
   int cursorFor(String groupId) => _cursors[groupId] ?? 0;
 
@@ -257,33 +242,29 @@ class BoardStore extends ChangeNotifier {
 
   List<ConflictCopy> get conflicts => List.unmodifiable(_conflicts);
 
-  // 按本机顺序返回未删除的公告
+  // 按本机顺序返回公告
   List<Block> get blocks {
     final out = <Block>[];
     final seen = <String>{};
     for (final id in _order) {
       final e = _entries[id];
-      if (e == null || e.deleted) continue;
+      if (e == null) continue;
       out.add(e.block);
       seen.add(id);
     }
     for (final e in _entries.values) {
-      if (!e.deleted && seen.add(e.block.id)) out.add(e.block);
+      if (seen.add(e.block.id)) out.add(e.block);
     }
     return out;
   }
 
-  Set<String> get ids => {
-    for (final e in _entries.values)
-      if (!e.deleted) e.block.id,
-  };
+  Set<String> get ids => {for (final e in _entries.values) e.block.id};
 
   StoredBlock? entryOf(String id) => _entries[id];
 
   StoredBlock? entryForAnnouncement(String announcementId) {
     if (announcementId.isEmpty) return null;
     for (final e in _entries.values) {
-      if (e.deleted) continue;
       if ((e.announcementId.isEmpty ? e.block.id : e.announcementId) ==
           announcementId) {
         return e;
@@ -292,22 +273,15 @@ class BoardStore extends ChangeNotifier {
     return null;
   }
 
-  // 全部条目（含墓碑），同步引擎做对账时用
+  // 全部条目，同步引擎做对账时用
   Iterable<StoredBlock> get allEntries => _entries.values;
-
-  bool isUploaded(String id) => _entries[id]?.uploaded ?? false;
 
   // 数据文件异常时进入只读，避免把可恢复的数据覆盖成空库
   bool get readOnly => _blockWrites;
 
   // 内容有改动、且至少有一个云端副本的公告
   List<StoredBlock> get dirtyEntries => _entries.values
-      .where((e) => e.dirty && e.uploaded && !e.deleted)
-      .toList(growable: false);
-
-  // 本地已删、云端还没删掉的公告（墓碑）
-  List<StoredBlock> get deletingEntries => _entries.values
-      .where((e) => e.deleted && e.uploaded && e.dirty)
+      .where((e) => e.dirty && e.uploaded)
       .toList(growable: false);
 
   // 找到某条服务端公告对应的本地公告（按群 + 服务端 id）
@@ -335,11 +309,20 @@ class BoardStore extends ChangeNotifier {
       return bm.compareTo(am);
     });
 
+    final texts = <File, String>{};
+    for (final f in existing) {
+      try {
+        texts[f] = await f.readAsString();
+      } catch (_) {}
+    }
+
     // 先判断有没有更高版本写的数据：有就整体保留，只读，不覆盖
     var futureSchema = 0;
     final futureFiles = <File>[];
     for (final f in existing) {
-      final schema = await _readSchema(f);
+      final text = texts[f];
+      if (text == null) continue;
+      final schema = _schemaOf(text);
       if (schema > _schema) {
         futureSchema = schema;
         futureFiles.add(f);
@@ -354,7 +337,6 @@ class BoardStore extends ChangeNotifier {
       if (_deviceId.isEmpty) _deviceId = _newId();
       _fail('本机数据来自更高版本（$futureSchema），已保留原文件，当前为只读');
       _loaded = true;
-      await _cleanupLegacyPrefs();
       notifyListeners();
       return;
     }
@@ -363,9 +345,9 @@ class BoardStore extends ChangeNotifier {
     var skipped = 0;
     File? parsedFile;
     for (final f in existing) {
+      final text = texts[f];
+      if (text == null || text.trim().isEmpty) continue;
       try {
-        final text = await f.readAsString();
-        if (text.trim().isEmpty) continue;
         _entries.clear();
         _order = [];
         _cursors.clear();
@@ -391,7 +373,6 @@ class BoardStore extends ChangeNotifier {
       await _preserveCorrupt(existing.first);
       _fail('本机数据文件损坏，已进入只读模式；请先导出或联系开发者（骗你的联系了也没用）');
       _loaded = true;
-      await _cleanupLegacyPrefs();
       notifyListeners();
       return;
     }
@@ -406,14 +387,13 @@ class BoardStore extends ChangeNotifier {
       _deviceId = _newId();
     }
 
-    // 1.5.x 的缓存只在旧版本用过；加载成功后清掉，绝不再用它复活数据
-    await _cleanupLegacyPrefs();
-
     _loaded = true;
-    // 把当前状态写回主文件；从 .tmp/.bak 恢复时也能顺手修好主文件
-    try {
-      await _save(throwOnError: false);
-    } catch (_) {}
+    // 正常从主文件加载时不回写；只有从备份恢复、跳过坏条目或首次创建时才写
+    if (parsedFile == null || skipped > 0 || parsedFile.path != _file!.path) {
+      try {
+        await _save(throwOnError: false);
+      } catch (_) {}
+    }
     notifyListeners();
   }
 
@@ -425,9 +405,8 @@ class BoardStore extends ChangeNotifier {
     }
   }
 
-  Future<int> _readSchema(File f) async {
+  int _schemaOf(String text) {
     try {
-      final text = await f.readAsString();
       if (text.trim().isEmpty) return 0;
       final obj = jsonDecode(text);
       if (obj is! Map) return 0;
@@ -459,14 +438,6 @@ class BoardStore extends ChangeNotifier {
     final target = '${f.path}.corrupt-${DateTime.now().millisecondsSinceEpoch}';
     try {
       await f.copy(target);
-    } catch (_) {}
-  }
-
-  Future<void> _cleanupLegacyPrefs() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_legacyCacheKey);
-      await prefs.remove(_legacyOrderKey);
     } catch (_) {}
   }
 
@@ -515,9 +486,6 @@ class BoardStore extends ChangeNotifier {
         final v = (e.value as num?)?.toInt();
         if (v != null) _cursors['${e.key}'] = v;
       }
-    } else {
-      final old = (obj['cursor'] as num?)?.toInt() ?? 0;
-      if (old > 0) _cursors[legacyGroupId] = old;
     }
     _epoch = (obj['epoch'] as String?) ?? '';
     _deviceId = (obj['device'] as String?) ?? '';
@@ -527,13 +495,12 @@ class BoardStore extends ChangeNotifier {
   void _appendMissingToOrder() {
     final seen = _order.toSet();
     for (final e in _entries.values) {
-      if (e.deleted || !seen.add(e.block.id)) continue;
+      if (!seen.add(e.block.id)) continue;
       _order.add(e.block.id);
     }
-    // 清掉已删除的 id，保持顺序紧凑
     _order = _order.where((id) {
       final e = _entries[id];
-      return e != null && !e.deleted;
+      return e != null;
     }).toList();
   }
 
@@ -541,7 +508,6 @@ class BoardStore extends ChangeNotifier {
     'schema': _schema,
     'device': _deviceId,
     'cursors': _cursors,
-    'cursor': cursor,
     'epoch': _epoch,
     'order': _order,
     'blocks': _entries.values.map((e) => e.toJson()).toList(),
@@ -785,17 +751,6 @@ class BoardStore extends ChangeNotifier {
     await _save();
   }
 
-  // 本机这条变成本地独有：不再同步，云端副本也不再对应它
-  void markLocalOnly(String id) {
-    final e = _entries[id];
-    if (e == null) return;
-    e.syncIds.clear();
-    e.syncVersions.clear();
-    e.conflictGroups.clear();
-    e.dirty = false;
-    e.deleted = false;
-  }
-
   // 为某个群补一条绑定（先写状态，真正上传由同步引擎完成）
   Future<void> setBinding(
     String id,
@@ -808,25 +763,7 @@ class BoardStore extends ChangeNotifier {
     e.syncIds[groupId] = remoteId;
     e.syncVersions[groupId] = version;
     e.conflictGroups.remove(groupId);
-    notifyListeners();
-    await _save();
-  }
-
-  Future<void> removeBinding(String id, String groupId) async {
-    final e = _entries[id];
-    if (e == null) return;
-    e.syncIds.remove(groupId);
-    e.syncVersions.remove(groupId);
-    e.conflictGroups.remove(groupId);
-    if (e.syncIds.isEmpty) e.dirty = false;
-    notifyListeners();
-    await _save();
-  }
-
-  Future<void> setBindingVersion(String id, String groupId, int version) async {
-    final e = _entries[id];
-    if (e == null || !e.syncIds.containsKey(groupId)) return;
-    e.syncVersions[groupId] = version;
+    e.localOnly = false;
     notifyListeners();
     await _save();
   }
@@ -853,13 +790,11 @@ class BoardStore extends ChangeNotifier {
   }
 
   // 全量拉取后对账：这个群里已经不存在的服务端行，本机也不再算“已上云”
-  // 内容保留成本地公告，墓碑直接清掉，避免全量同步后永远显示“已同步”
   Future<void> pruneGroupBindings(
     String groupId,
     Set<String> keepRemoteIds,
   ) async {
     var changed = false;
-    final gone = <String>[];
     for (final e in _entries.values) {
       final remoteId = e.syncIds[groupId];
       if (remoteId == null || keepRemoteIds.contains(remoteId)) continue;
@@ -870,16 +805,7 @@ class BoardStore extends ChangeNotifier {
       e.conflictGroups.remove(groupId);
       if (e.syncIds.isEmpty) {
         e.dirty = false;
-        if (e.deleted) {
-          gone.add(e.block.id);
-          continue;
-        }
       }
-      changed = true;
-    }
-    for (final id in gone) {
-      _entries.remove(id);
-      _order.remove(id);
       changed = true;
     }
     if (!changed) return;
@@ -956,10 +882,9 @@ class BoardStore extends ChangeNotifier {
       _insertByTime(localId);
       return;
     }
-    final wasDeleted = local.deleted;
-    local.deleted = false;
     local.block = _copyBlock(block, local.block.id);
     local.dirty = false;
+    local.localOnly = false;
     local.conflictGroups.clear();
     local.updatedAt = rb.updatedAt;
     local.updatedBy = rb.updatedBy;
@@ -972,7 +897,6 @@ class BoardStore extends ChangeNotifier {
       local.syncIds[rb.groupId] = rb.id;
       local.syncVersions[rb.groupId] = rb.version;
     }
-    if (wasDeleted) _insertByTime(local.block.id);
   }
 
   void adoptRemoteContent(String id, String groupId, RemoteBlock rb) {
@@ -984,15 +908,16 @@ class BoardStore extends ChangeNotifier {
     e.conflictGroups.remove(groupId);
     if (rb.announcementId.isNotEmpty) e.announcementId = rb.announcementId;
     e.dirty = false;
+    e.localOnly = false;
     e.updatedAt = rb.updatedAt;
     e.updatedBy = rb.updatedBy;
   }
 
-  // 同一条公告可能同时存在多个本地副本（旧版本遗留）：合并成一条
-  void mergeDuplicateAnnouncements() {
+  // 同一条公告的多个本地副本合并成一条
+  bool mergeDuplicateAnnouncements() {
+    var changed = false;
     final groups = <String, List<StoredBlock>>{};
     for (final e in _entries.values.toList()) {
-      if (e.deleted) continue;
       final aid = e.announcementId.isEmpty ? e.block.id : e.announcementId;
       groups.putIfAbsent(aid, () => []).add(e);
     }
@@ -1000,7 +925,10 @@ class BoardStore extends ChangeNotifier {
       final aid = entry.key;
       final list = entry.value;
       if (list.length < 2) {
-        if (list.length == 1) list.first.announcementId = aid;
+        if (list.length == 1 && list.first.announcementId != aid) {
+          list.first.announcementId = aid;
+          changed = true;
+        }
         continue;
       }
       var keep = list.firstWhere(
@@ -1026,42 +954,14 @@ class BoardStore extends ChangeNotifier {
         }
         _entries.remove(other.block.id);
         _order.remove(other.block.id);
+        changed = true;
       }
       keep.announcementId = aid;
     }
-  }
-
-  // 重新上传前先把本机时间戳推到现在
-  void touchForUpload(String id) {
-    final e = _entries[id];
-    if (e == null) return;
-    e.updatedAt = _nowMs();
-    e.updatedBy = _deviceId;
+    return changed;
   }
 
   // ---------- 同步 ----------
-
-  // 推送完某个群后，把版本对到服务端；内容没再变就把 dirty 清掉
-  // 多群推送时传 clearDirty:false，等所有群都成功后再统一清，避免中途失败丢改动
-  Future<void> markPushed(
-    String id,
-    String groupId,
-    int version,
-    Block sent,
-    int sentAt, {
-    bool clearDirty = true,
-  }) async {
-    final e = _entries[id];
-    if (e == null) return;
-    if (!e.syncIds.containsKey(groupId)) return;
-    e.syncVersions[groupId] = version;
-    e.conflictGroups.remove(groupId);
-    if (clearDirty && e.updatedAt == sentAt && e.block.sameContent(sent)) {
-      e.dirty = false;
-    }
-    notifyListeners();
-    await _save();
-  }
 
   void removeEntry(String id) {
     _entries.remove(id);
@@ -1069,14 +969,13 @@ class BoardStore extends ChangeNotifier {
   }
 
   Future<void> commit({
-    int? cursor,
     Map<String, int>? cursors,
     String? epoch,
+    bool notify = true,
   }) async {
-    if (cursor != null) _cursors[legacyGroupId] = cursor;
     if (cursors != null) _cursors.addAll(cursors);
     if (epoch != null && epoch.isNotEmpty) _epoch = epoch;
-    notifyListeners();
+    if (notify) notifyListeners();
     await _save();
   }
 
@@ -1118,12 +1017,12 @@ class BoardStore extends ChangeNotifier {
 
   void _insertByTime(String id) {
     final entry = _entries[id];
-    if (entry == null || entry.deleted) return;
+    if (entry == null) return;
     final start = entry.block.times.first.start;
     var at = _order.length;
     for (var i = 0; i < _order.length; i++) {
       final other = _entries[_order[i]];
-      if (other == null || other.deleted) continue;
+      if (other == null) continue;
       if (other.block.times.first.start > start) {
         at = i;
         break;

@@ -91,6 +91,8 @@ class SyncEngine extends ChangeNotifier {
   String? _error;
   int _serverNow = 0;
   Future<void>? _pendingSync;
+  String? _cloudItemsKey;
+  List<CloudItem>? _cloudItemsCache;
 
   // 同步和改同步范围不能交叉执行：否则删掉的云端行会被旧绑定重新写回去
   // 公告就“游离”在云端了。所有会改云端绑定的操作都排到这一条链上
@@ -137,13 +139,15 @@ class SyncEngine extends ChangeNotifier {
   }
 
   List<String> _namesOf(Set<String> ids) {
-    final byId = {for (final g in groupStore.groups) g.id: g};
+    final byId = <String, GroupInfo>{};
+    final order = <String, int>{};
+    for (var i = 0; i < groupStore.groups.length; i++) {
+      final g = groupStore.groups[i];
+      byId[g.id] = g;
+      order[g.id] = i;
+    }
     final ordered = ids.where(byId.containsKey).toList()
-      ..sort((a, b) {
-        final ia = groupStore.groups.indexWhere((g) => g.id == a);
-        final ib = groupStore.groups.indexWhere((g) => g.id == b);
-        return ia.compareTo(ib);
-      });
+      ..sort((a, b) => (order[a] ?? 0).compareTo(order[b] ?? 0));
     return [
       for (final id in ordered) byId[id]!.name.isEmpty ? id : byId[id]!.name,
     ];
@@ -192,10 +196,20 @@ class SyncEngine extends ChangeNotifier {
   // ---------- 云端页 ----------
 
   List<CloudItem> get cloudItems {
+    final key = '${store.revision}|${cloud.revision}|${groupStore.revision}';
+    final cached = _cloudItemsCache;
+    if (cached != null && _cloudItemsKey == key) return cached;
+    final items = _buildCloudItems();
+    _cloudItemsCache = items;
+    _cloudItemsKey = key;
+    return items;
+  }
+
+  List<CloudItem> _buildCloudItems() {
     final visible = groupStore.visibleIds.toSet();
     final originKeys = <String>{
       for (final e in store.allEntries)
-        if (!e.deleted && e.originId.isNotEmpty) e.originId,
+        if (e.originId.isNotEmpty) e.originId,
     };
     final originAnnouncements = <String>{};
     if (originKeys.isNotEmpty) {
@@ -217,7 +231,6 @@ class SyncEngine extends ChangeNotifier {
     }
     final localByAnnouncement = <String, StoredBlock>{};
     for (final e in store.allEntries) {
-      if (e.deleted) continue;
       final key = e.announcementId.isNotEmpty ? e.announcementId : e.block.id;
       localByAnnouncement.putIfAbsent(key, () => e);
     }
@@ -346,14 +359,12 @@ class SyncEngine extends ChangeNotifier {
 
   int get pendingCount =>
       cloudItems.where((e) => !hiddenStore.contains(e.id)).length;
-  bool get hasPending => pendingCount > 0;
 
   // 首页公告需要显示黄空圈的本地公告 id
   Set<String> get noticeIds {
     final ids = <String>{};
     final visible = groupStore.visibleIds.toSet();
     for (final e in store.allEntries) {
-      if (e.deleted) continue;
       if (e.conflictGroups.any(visible.contains)) ids.add(e.block.id);
       if (e.uploaded && e.dirty) ids.add(e.block.id);
     }
@@ -423,13 +434,14 @@ class SyncEngine extends ChangeNotifier {
           : await api.pullAll(cursors: cursors, epoch: epochAtStart);
       final cursorUpdates = <String, int>{};
       String? epochUpdate;
+      var boardChanged = false;
       for (final g in groups) {
         final data = pulls[g.id];
         if (data == null) continue;
         _serverNow = data.now;
         if (data.full) cloud.removeGroup(g.id);
         cloud.applyPull(data);
-        await _applyPulled(g.id, data.items);
+        if (await _applyPulled(g.id, data.items)) boardChanged = true;
         if (data.full) {
           await store.pruneGroupBindings(g.id, {
             for (final item in data.items) item.id,
@@ -438,9 +450,24 @@ class SyncEngine extends ChangeNotifier {
         cursorUpdates[g.id] = data.rev;
         if (data.epoch.isNotEmpty) epochUpdate = data.epoch;
       }
-      await _relinkOwnCloud();
-      store.mergeDuplicateAnnouncements();
-      await store.commit(cursors: cursorUpdates, epoch: epochUpdate);
+      if (await _relinkOwnCloud()) boardChanged = true;
+      if (store.mergeDuplicateAnnouncements()) boardChanged = true;
+      var syncStateChanged = epochUpdate != null && epochUpdate != store.epoch;
+      if (!syncStateChanged) {
+        for (final e in cursorUpdates.entries) {
+          if (store.cursorFor(e.key) != e.value) {
+            syncStateChanged = true;
+            break;
+          }
+        }
+      }
+      if (boardChanged || syncStateChanged) {
+        await store.commit(
+          cursors: cursorUpdates,
+          epoch: epochUpdate,
+          notify: boardChanged,
+        );
+      }
       cloud.pruneTombstones((entry) {
         if (store.entryForAnnouncement(entry.announcementId) != null) {
           return true;
@@ -466,7 +493,8 @@ class SyncEngine extends ChangeNotifier {
   }
 
   // 拉回来的每条：更新版本、补绑定；远端变化不自动覆盖本机内容
-  Future<void> _applyPulled(String groupId, List<RemoteBlock> items) async {
+  Future<bool> _applyPulled(String groupId, List<RemoteBlock> items) async {
+    var changed = false;
     for (final item in items) {
       final aid = item.announcementId.isNotEmpty
           ? item.announcementId
@@ -479,6 +507,7 @@ class SyncEngine extends ChangeNotifier {
           (local.announcementId.isEmpty ||
               local.announcementId == local.block.id)) {
         local.announcementId = aid;
+        changed = true;
       }
       if (item.deleted) continue;
       if (item.block == null) continue;
@@ -490,6 +519,8 @@ class SyncEngine extends ChangeNotifier {
         local.syncVersions[groupId] = same ? item.version : 0;
         if (!same && local.dirty) local.conflictGroups.add(groupId);
         if (same) local.conflictGroups.remove(groupId);
+        local.localOnly = false;
+        changed = true;
         continue;
       }
       if (boundId != item.id) continue;
@@ -498,17 +529,23 @@ class SyncEngine extends ChangeNotifier {
       if (local.block.sameContent(item.block!)) {
         local.syncVersions[groupId] = item.version;
         local.conflictGroups.remove(groupId);
+        changed = true;
         continue;
       }
-      if (local.dirty) local.conflictGroups.add(groupId);
+      if (local.dirty) {
+        local.conflictGroups.add(groupId);
+        changed = true;
+      }
     }
+    return changed;
   }
 
   // 云端有自己发的行、本地却没有绑定：补回绑定
-  Future<void> _relinkOwnCloud() async {
+  Future<bool> _relinkOwnCloud() async {
     final me = accountStore.memberId;
-    if (me.isEmpty) return;
+    if (me.isEmpty) return false;
     final visible = groupStore.visibleIds.toSet();
+    var changed = false;
     for (final entry in cloud.entries) {
       final block = entry.block;
       if (entry.deleted || block == null) continue;
@@ -516,13 +553,18 @@ class SyncEngine extends ChangeNotifier {
         continue;
       }
       if (store.entryForRemote(entry.id, entry.groupId) != null) continue;
-      StoredBlock? match = store.entryForAnnouncement(entry.announcementId);
+      StoredBlock? match;
+      final byAnnouncement = store.entryForAnnouncement(entry.announcementId);
+      if (byAnnouncement != null && !byAnnouncement.localOnly) {
+        match = byAnnouncement;
+      }
       if (match != null && match.syncIds.containsKey(entry.groupId)) continue;
       if (match == null) {
+        if (entry.authorId != me) continue;
         for (final local in store.allEntries) {
-          if (local.deleted) continue;
           if (!isOwnBlock(local)) continue;
-          if (local.syncIds.containsKey(entry.groupId)) continue;
+          if (local.localOnly || local.originId.isNotEmpty) continue;
+          if (local.syncIds.isNotEmpty) continue;
           if (!local.block.sameContent(block)) continue;
           match = local;
           break;
@@ -536,13 +578,22 @@ class SyncEngine extends ChangeNotifier {
       match.syncIds[entry.groupId] = entry.id;
       match.syncVersions[entry.groupId] = same ? entry.version : 0;
       if (!same && match.dirty) match.conflictGroups.add(entry.groupId);
+      match.localOnly = false;
+      changed = true;
     }
+    return changed;
   }
 
   // ---------- 切换服务器 ----------
 
-  Future<SwitchResult> switchServer(String url) async {
-    if (_syncing) throw ApiException('正在同步，请稍后再试');
+  Future<SwitchResult> switchServer(String url) {
+    if (_syncing) {
+      return Future.error(ApiException('正在同步，请稍后再试'));
+    }
+    return _locked(() => _switchServer(url));
+  }
+
+  Future<SwitchResult> _switchServer(String url) async {
     final oldUrl = api.baseUrl;
     try {
       api.setBaseUrl(url);
@@ -565,19 +616,12 @@ class SyncEngine extends ChangeNotifier {
   // ---------- 推本机改动 ----------
 
   Future<String?> _pushDirty() async {
+    final dirty = store.dirtyEntries;
+    if (dirty.isEmpty) return null;
     String? failure;
-    for (final e in store.dirtyEntries) {
+    for (final e in dirty) {
       try {
         await _pushEntry(e);
-      } on ApiException catch (err) {
-        failure ??= err.message;
-      } catch (e) {
-        failure ??= '$e';
-      }
-    }
-    for (final e in store.deletingEntries) {
-      try {
-        await _deleteAllRemote(e, removeLocal: true);
       } on ApiException catch (err) {
         failure ??= err.message;
       } catch (e) {
@@ -724,8 +768,11 @@ class SyncEngine extends ChangeNotifier {
       }
       if (!done) throw ApiException('删除失败，请稍后重试');
       cloud.forget(b.remoteId);
-      await store.removeBinding(entry.block.id, b.groupId);
+      entry.syncIds.remove(b.groupId);
+      entry.syncVersions.remove(b.groupId);
+      entry.conflictGroups.remove(b.groupId);
     }
+    if (entry.syncIds.isEmpty) entry.dirty = false;
     if (removeLocal) store.removeEntry(entry.block.id);
   }
 
@@ -798,8 +845,10 @@ class SyncEngine extends ChangeNotifier {
       e.syncIds[g] = _newRemoteId();
       e.syncVersions[g] = 0;
       e.conflictGroups.remove(g);
+      e.localOnly = false;
       addedGroups.add(g);
     }
+    if (e.syncIds.isEmpty) e.localOnly = true;
 
     if (e.uploaded) {
       final only = !e.dirty && e.conflictGroups.isEmpty ? addedGroups : null;
@@ -832,19 +881,24 @@ class SyncEngine extends ChangeNotifier {
   Future<void> _deleteCloudOnly(String id) async {
     final e = store.entryOf(id) ?? store.entryForAnnouncement(id);
     if (e == null) return;
-    await _deleteAllRemote(e, removeLocal: false);
-    if (e.syncIds.isEmpty) {
-      e.dirty = false;
-      e.deleted = false;
-      e.conflictGroups.clear();
+    try {
+      await _deleteAllRemote(e, removeLocal: false);
+    } finally {
+      if (e.syncIds.isEmpty) {
+        e.dirty = false;
+        e.conflictGroups.clear();
+      }
+      await store.commit();
+      await cloud.commit();
+      notifyListeners();
     }
-    await store.commit();
-    await cloud.commit();
-    notifyListeners();
   }
 
   // 只删本机：云端副本保留
-  Future<void> deleteLocalOnly(String id) async {
+  Future<void> deleteLocalOnly(String id) =>
+      _locked(() => _deleteLocalOnly(id));
+
+  Future<void> _deleteLocalOnly(String id) async {
     final e = store.entryOf(id) ?? store.entryForAnnouncement(id);
     if (e == null) return;
     store.removeEntry(e.block.id);
@@ -852,10 +906,7 @@ class SyncEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  // 本机公告直接删掉（仅本机）
-  Future<void> deleteBlock(String id) => deleteLocalOnly(id);
-
-  // 两端都删：本机先留墓碑，推完再清掉；失败的墓碑下次同步继续删
+  // 两端都删：删掉所有云端副本后连本机一起清掉
   Future<void> deleteBoth(String id) => _locked(() => _deleteBoth(id));
 
   Future<void> _deleteBoth(String id) async {
@@ -867,10 +918,13 @@ class SyncEngine extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    await _deleteAllRemote(e, removeLocal: true);
-    await store.commit();
-    await cloud.commit();
-    notifyListeners();
+    try {
+      await _deleteAllRemote(e, removeLocal: true);
+    } finally {
+      await store.commit();
+      await cloud.commit();
+      notifyListeners();
+    }
   }
 
   // ---------- 云端 → 本机 ----------
@@ -909,7 +963,9 @@ class SyncEngine extends ChangeNotifier {
   }
 
   // 新：接收成只读副本；改：用云端内容覆盖本地副本
-  Future<void> adopt(String id) async {
+  Future<void> adopt(String id) => _locked(() => _adopt(id));
+
+  Future<void> _adopt(String id) async {
     final item = _findItem(id);
     if (item == null) return;
     await _adoptItem(item);
@@ -918,7 +974,10 @@ class SyncEngine extends ChangeNotifier {
   }
 
   // 转存：把云端这条变成自己的公告，只同步到选中的私有群
-  Future<void> adoptTransfer(CloudItem item, String targetGroupId) async {
+  Future<void> adoptTransfer(CloudItem item, String targetGroupId) =>
+      _locked(() => _adoptTransfer(item, targetGroupId));
+
+  Future<void> _adoptTransfer(CloudItem item, String targetGroupId) async {
     final entry = item.entry;
     final block = entry.block;
     if (block == null) return;
@@ -929,7 +988,7 @@ class SyncEngine extends ChangeNotifier {
     );
     await store.commit();
     try {
-      await setSyncGroups(local.id, {targetGroupId});
+      await _setSyncGroups(local.id, {targetGroupId});
     } finally {
       await hiddenStore.hide(item.id);
     }
@@ -937,16 +996,18 @@ class SyncEngine extends ChangeNotifier {
   }
 
   // 改：云端版本覆盖我的，我的旧内容另存为一条新的本地公告
-  Future<void> adoptKeepMine(String id) async {
+  Future<void> adoptKeepMine(String id) => _locked(() => _adoptKeepMine(id));
+
+  Future<void> _adoptKeepMine(String id) async {
     final item = _findItem(id);
     if (item == null) return;
     final local =
         store.entryForRemote(item.entry.id, item.entry.groupId) ??
         store.entryForAnnouncement(item.announcementId);
     final cloud = item.entry.block;
-    if (local == null || cloud == null) return adopt(id);
+    if (local == null || cloud == null) return _adopt(id);
     final mine = local.block;
-    if (mine.sameContent(cloud)) return adopt(id);
+    if (mine.sameContent(cloud)) return _adopt(id);
     await _adoptItem(item);
     store.addLocalCopy(mine);
     await store.commit();
@@ -954,7 +1015,9 @@ class SyncEngine extends ChangeNotifier {
   }
 
   // 冲突：用云端（本机改动留一份冲突副本）
-  Future<void> useCloud(String id) async {
+  Future<void> useCloud(String id) => _locked(() => _useCloud(id));
+
+  Future<void> _useCloud(String id) async {
     final item = _findItem(id);
     if (item == null) return;
     final cloud = item.entry.block;
@@ -971,7 +1034,9 @@ class SyncEngine extends ChangeNotifier {
   }
 
   // 冲突 / 改：两边分开，本机这份另存为一条本地公告
-  Future<void> splitApart(String id) async {
+  Future<void> splitApart(String id) => _locked(() => _splitApart(id));
+
+  Future<void> _splitApart(String id) async {
     final item = _findItem(id);
     if (item == null) return;
     final local =
@@ -986,7 +1051,9 @@ class SyncEngine extends ChangeNotifier {
   }
 
   // 云端已删除：删掉本地那份
-  Future<void> removeLocal(String id) async {
+  Future<void> removeLocal(String id) => _locked(() => _removeLocal(id));
+
+  Future<void> _removeLocal(String id) async {
     final item = _findItem(id);
     final local = item == null
         ? (store.entryOf(id) ?? store.entryForAnnouncement(id))
@@ -1006,7 +1073,9 @@ class SyncEngine extends ChangeNotifier {
   }
 
   // 云端已删除：本机留着，并变成本地独有
-  Future<void> keepLocal(String id) async {
+  Future<void> keepLocal(String id) => _locked(() => _keepLocal(id));
+
+  Future<void> _keepLocal(String id) async {
     final item = _findItem(id);
     if (item != null) {
       final local = store.entryForAnnouncement(item.announcementId);
@@ -1077,7 +1146,8 @@ class SyncEngine extends ChangeNotifier {
     e.syncVersions.clear();
     e.conflictGroups.clear();
     e.dirty = false;
-    e.deleted = false;
+    e.localOnly = true;
+    e.announcementId = _newRemoteId();
     await store.commit();
     notifyListeners();
   }
@@ -1199,7 +1269,6 @@ class SyncEngine extends ChangeNotifier {
           local.conflictGroups.remove(row.groupId);
           if (local.syncIds.isEmpty) {
             local.dirty = false;
-            local.deleted = false;
             local.originId = '';
           }
         }
@@ -1269,7 +1338,6 @@ class SyncEngine extends ChangeNotifier {
       local.conflictGroups.remove(groupId);
       if (local.syncIds.isEmpty) {
         local.dirty = false;
-        local.deleted = false;
         local.originId = '';
       }
     }
@@ -1317,7 +1385,9 @@ class SyncEngine extends ChangeNotifier {
 
   // 先把本地图片按内容哈希传上去；已存在时服务端幂等跳过
   Future<void> _ensureImages(Block block, {bool requireLocal = false}) async {
+    final uploads = <Future<void>>[];
     for (final name in block.images) {
+      if (await ImageStore.instance.isUploaded(api, name)) continue;
       final bytes = await ImageStore.instance.readLocal(name);
       if (bytes == null) {
         if (requireLocal) {
@@ -1325,8 +1395,13 @@ class SyncEngine extends ChangeNotifier {
         }
         continue;
       }
-      await api.putImage(name, bytes);
+      uploads.add(
+        api
+            .putImage(name, bytes)
+            .then((_) => ImageStore.instance.markUploaded(api, name)),
+      );
     }
+    await Future.wait(uploads);
   }
 }
 

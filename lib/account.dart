@@ -5,40 +5,32 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 
-// 当前登录的成员。token 由服务端签发，重装后用首字母+用户名重新换
+// 当前登录的成员。token 由服务端签发
 class Account {
   const Account({
     required this.memberId,
     required this.username,
-    required this.initials,
     required this.token,
   });
 
   final String memberId;
   final String username;
-  final String initials;
   final String token;
 
   Map<String, dynamic> toJson() => {
     'member': memberId,
     'username': username,
-    'initials': initials,
     'token': token,
   };
 
   factory Account.fromJson(Map<String, dynamic> j) => Account(
     memberId: (j['member'] as String?) ?? '',
     username: (j['username'] as String?) ?? '',
-    initials: (j['initials'] as String?) ?? '',
     token: (j['token'] as String?) ?? '',
   );
 
-  Account withUsername(String name) => Account(
-    memberId: memberId,
-    username: name,
-    initials: initials,
-    token: token,
-  );
+  Account withUsername(String name) =>
+      Account(memberId: memberId, username: name, token: token);
 }
 
 class AccountStore extends ChangeNotifier {

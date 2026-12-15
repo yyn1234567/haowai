@@ -34,18 +34,22 @@ class _RetryApi extends Api {
   List<RemoteBlock> pullItems = const [];
 
   @override
-  Future<PullData> pull({
-    required String group,
-    required int since,
+  Future<Map<String, PullData>> pullAll({
+    required Map<String, int> cursors,
     required String epoch,
   }) async {
-    return PullData(
-      items: pullItems,
-      rev: 0,
-      epoch: '',
-      full: pullFull,
-      now: 1700000000,
-    );
+    return {
+      for (final group in cursors.keys)
+        group: PullData(
+          items: pullItems
+              .where((e) => e.groupId.isEmpty || e.groupId == group)
+              .toList(growable: false),
+          rev: 0,
+          epoch: '',
+          full: pullFull,
+          now: 1700000000,
+        ),
+    };
   }
 
   @override
@@ -159,12 +163,7 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await accountStore.signIn(
-      const Account(
-        memberId: 'yyn',
-        username: '测试',
-        initials: 'yyn',
-        token: 'test-token',
-      ),
+      const Account(memberId: 'yyn', username: '测试', token: 'test-token'),
     );
     groupStore.applyRaw({
       'groups': [
@@ -1065,6 +1064,84 @@ void main() {
     expect(saved.announcementId, block.id);
     expect(saved.version, 1);
     expect(saved.deleted, isFalse);
+  });
+
+  test('仅本地修改后同步不会自动认领回云端', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-detach-');
+    addTearDown(() => dir.delete(recursive: true));
+    final api = _RetryApi()
+      ..conflictFirst = false
+      ..pullFull = false;
+    final (store, cloud, engine) = await _engine(dir, api);
+    final block = await store.create(
+      title: '仅本地',
+      body: '',
+      times: const [BlockTime(start: 1000)],
+    );
+    await engine.setSyncGroups(block.id, {'public'});
+    final entry = store.entryOf(block.id)!;
+    expect(entry.uploaded, isTrue);
+
+    await engine.editLocalOnly(block.id);
+    expect(entry.uploaded, isFalse);
+    expect(entry.localOnly, isTrue);
+    expect(entry.announcementId, isNot(block.id));
+    expect(cloud.entries, isNotEmpty);
+
+    await engine.sync();
+    expect(entry.uploaded, isFalse);
+    expect(entry.groups, isEmpty);
+    expect(entry.localOnly, isTrue);
+  });
+
+  test('内容相同的云端公告属于别人时不会被认领', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-own-only-');
+    addTearDown(() => dir.delete(recursive: true));
+    final api = _RetryApi()
+      ..conflictFirst = false
+      ..pullFull = false;
+    final (store, cloud, engine) = await _engine(dir, api);
+    final block = await store.create(
+      title: '相同内容',
+      body: '',
+      times: const [BlockTime(start: 1000)],
+    );
+    final remote = RemoteBlock(
+      id: 'r-other',
+      block: block,
+      version: 1,
+      updatedAt: 100,
+      updatedBy: 'srv',
+      deleted: false,
+      groupId: 'public',
+      authorId: 'other',
+      author: '别人',
+    );
+    cloud.putRemote(remote);
+    api.pullItems = [remote];
+
+    await engine.sync();
+
+    final entry = store.entryOf(block.id)!;
+    expect(entry.uploaded, isFalse);
+    expect(entry.syncIds, isEmpty);
+  });
+
+  test('空闲同步没有本地变化时不写盘也不通知', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-idle-sync-');
+    addTearDown(() => dir.delete(recursive: true));
+    final api = _RetryApi()
+      ..conflictFirst = false
+      ..pullFull = false;
+    final (store, cloud, engine) = await _engine(dir, api);
+    await engine.sync();
+    final storeRevision = store.revision;
+    final cloudRevision = cloud.revision;
+
+    await engine.sync();
+
+    expect(store.revision, storeRevision);
+    expect(cloud.revision, cloudRevision);
   });
 
   test('群组上次加载失败后，下一次同步会重新拉群组并恢复', () async {

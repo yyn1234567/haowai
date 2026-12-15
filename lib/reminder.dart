@@ -61,8 +61,6 @@ class CalendarSyncResult {
 class ReminderStore extends ChangeNotifier {
   static const _pinnedKey = 'pinned_blocks_v1';
   static const _remindersKey = 'reminders_v2';
-  static const _legacyTrackedKey = 'tracked_blocks_v1';
-  static const _legacyDefaultKey = 'reminder_default_v1';
   static const _customKey = 'reminder_custom_v1';
   static const _calendarAskedKey = 'reminder_calendar_asked_v1';
   static const _calendarGrantedKey = 'calendar_granted_v1';
@@ -73,9 +71,6 @@ class ReminderStore extends ChangeNotifier {
 
   // 公告 id -> 时间开始秒 -> 提前量（秒，降序，至少一个）
   final Map<String, Map<int, List<int>>> _reminders = {};
-
-  // 1.6.0 的“追踪”在拿到公告列表后一次性迁移成置顶 + 每个时间的提醒
-  final Map<String, int> _legacy = {};
 
   int _customLead = reminderPreviewDefault;
   bool _calendarAsked = false;
@@ -146,16 +141,6 @@ class ReminderStore extends ChangeNotifier {
         }
       }
 
-      final legacy = prefs.getString(_legacyTrackedKey);
-      if (legacy != null && legacy.isNotEmpty) {
-        final obj = jsonDecode(legacy);
-        if (obj is Map) {
-          obj.forEach((key, value) {
-            if (key is String && value is num) _legacy[key] = value.toInt();
-          });
-        }
-      }
-
       _customLead = prefs.getInt(_customKey) ?? reminderPreviewDefault;
       if (_customLead < 60) _customLead = reminderPreviewDefault;
       _calendarAsked = prefs.getBool(_calendarAskedKey) ?? false;
@@ -165,44 +150,11 @@ class ReminderStore extends ChangeNotifier {
         _lastCalendarSignature = sig;
         _lastCalendarCount = prefs.getInt(_calendarCountKey) ?? 0;
       }
-
-      // 1.6.1 起不再有“提醒默认值”，清理旧键
-      await prefs.remove(_legacyDefaultKey);
     } catch (_) {
       // 读不出来就当没有置顶/提醒
     }
     _loaded = true;
     notifyListeners();
-  }
-
-  // 旧版“追踪”迁移：保留置顶和高亮，并把提醒落到每个时间上
-  Future<void> attachBlocks(List<Block> blocks) async {
-    if (_legacy.isEmpty) return;
-    final byId = {for (final b in blocks) b.id: b};
-    var changed = false;
-    _legacy.forEach((id, lead) {
-      final block = byId[id];
-      if (block == null) return;
-      _pinned.add(id);
-      if (lead >= 0) {
-        final byStart = _reminders.putIfAbsent(id, () => {});
-        for (final t in block.times) {
-          byStart[t.start] ??= List.unmodifiable([lead]);
-        }
-      }
-      changed = true;
-    });
-    _legacy.clear();
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_legacyTrackedKey);
-    } catch (_) {}
-
-    _calendarRev++;
-    notifyListeners();
-    if (changed) {
-      await Future.wait([_savePinned(), _saveReminders()]);
-    }
   }
 
   Future<void> _savePinned() async {
@@ -297,17 +249,12 @@ class ReminderStore extends ChangeNotifier {
   Future<void> prune(Set<String> ids) async {
     final beforePinned = _pinned.length;
     final beforeReminders = _reminders.length;
-    final beforeLegacy = _legacy.length;
     _pinned.removeWhere((id) => !ids.contains(id));
     _reminders.removeWhere((id, _) => !ids.contains(id));
-    _legacy.removeWhere((id, _) => !ids.contains(id));
     final changed =
-        beforePinned != _pinned.length ||
-        beforeReminders != _reminders.length ||
-        beforeLegacy != _legacy.length;
+        beforePinned != _pinned.length || beforeReminders != _reminders.length;
     if (!changed) return;
-    if (beforeReminders != _reminders.length ||
-        beforeLegacy != _legacy.length) {
+    if (beforeReminders != _reminders.length) {
       _calendarRev++;
     }
     notifyListeners();
@@ -326,7 +273,6 @@ class ReminderStore extends ChangeNotifier {
   Future<void> clearAll() async {
     _pinned.clear();
     _reminders.clear();
-    _legacy.clear();
     _lastCalendarSignature = null;
     _lastCalendarCount = 0;
     _calendarRev++;
@@ -335,7 +281,6 @@ class ReminderStore extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_pinnedKey);
       await prefs.remove(_remindersKey);
-      await prefs.remove(_legacyTrackedKey);
     } catch (_) {}
   }
 

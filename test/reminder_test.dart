@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:haowai/model.dart';
@@ -106,32 +104,6 @@ void main() {
     expect(items.single['triggerAt'], 9880);
   });
 
-  test('1.6.0 的追踪迁移成置顶和每个时间的提醒', () async {
-    SharedPreferences.setMockInitialValues({
-      'tracked_blocks_v1': jsonEncode({'a': 3600, 'b': -1}),
-    });
-    final store = ReminderStore();
-    await store.load();
-    expect(store.isPinned('a'), isFalse);
-
-    final blocks = [
-      _block('a', const [BlockTime(start: 10000), BlockTime(start: 20000)]),
-      _block('b', const [BlockTime(start: 30000)]),
-    ];
-    await store.attachBlocks(blocks);
-
-    expect(store.isPinned('a'), isTrue);
-    expect(store.isPinned('b'), isTrue);
-    expect(store.leadsOf('a', 10000), [3600]);
-    expect(store.leadsOf('a', 20000), [3600]);
-    expect(store.leadsOf('b', 30000), isEmpty);
-
-    final items = store.buildSchedule(blocks, 1000);
-    expect(items.map((e) => e['key']), ['a#10000', 'a#20000']);
-    expect(items.first['leads'], [60]);
-    expect(items.first['text'], '截止时间');
-  });
-
   test('置顶只影响组内顺序，不影响提醒', () async {
     Block b(String id, int start) => _block(id, [BlockTime(start: start)]);
     final ordered = orderForDisplay(
@@ -164,14 +136,6 @@ void main() {
       reminderNoticeText(const BlockTime(start: 1, end: 2), [0, 3600]),
       '将在开始时和开始前 1 小时提醒你',
     );
-  });
-
-  test('设置里的提醒默认值已清除', () async {
-    SharedPreferences.setMockInitialValues({'reminder_default_v1': 3600});
-    final store = ReminderStore();
-    await store.load();
-    final prefs = await SharedPreferences.getInstance();
-    expect(prefs.containsKey('reminder_default_v1'), isFalse);
   });
 
   test('日历同步内容不变时不重复调用原生', () async {

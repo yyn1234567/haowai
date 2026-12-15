@@ -15,7 +15,9 @@ void main() {
     final rb = RemoteBlock.fromJson({
       'id': 'r1',
       'title': '公告',
-      'times': [],
+      'times': [
+        {'start': 1000, 'end': 0, 'note': ''},
+      ],
       'version': 2,
       'updated_at': 200,
       'updated_by': 'nx',

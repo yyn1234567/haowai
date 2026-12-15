@@ -26,7 +26,9 @@ class _GroupDetailPageState extends State<GroupDetailPage> {
   void initState() {
     super.initState();
     groupStore.addListener(_refresh);
-    if (accountStore.online) groupStore.load(force: true);
+    if (accountStore.online) {
+      groupStore.load(force: true, maxAge: const Duration(seconds: 30));
+    }
   }
 
   @override
