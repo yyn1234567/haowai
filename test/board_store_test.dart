@@ -717,9 +717,12 @@ void main() {
           version: 1,
           updatedAt: 100,
           updatedBy: 'srv',
+          updatedByName: '老王',
+          createdAt: 55,
           deleted: false,
           groupId: 'public',
           authorId: 'other',
+          author: '别人',
         ),
       ],
       rev: 3,
@@ -733,5 +736,7 @@ void main() {
     await reopened.load();
     expect(reopened.entryOf('persist01'), isNotNull);
     expect(reopened.entryOf('persist01')!.block!.title, '持久公告');
+    expect(reopened.entryOf('persist01')!.updatedByName, '老王');
+    expect(reopened.entryOf('persist01')!.createdAt, 55);
   });
 }

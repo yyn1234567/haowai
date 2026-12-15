@@ -8,6 +8,10 @@ class ChangelogEntry {
 
 const appChangelog = <ChangelogEntry>[
   ChangelogEntry(
+    '2.0.3',
+    '新增本地产生变化的状态\n改群组为邀请制并优化判定逻辑，改申请中心为消息中心\n移除本地删除流程\n优化同步速度\n优化同步和群组行为逻辑、UI\n修复了一条公告在云端会显示多条的bug\n修复公告被删除时作者没有提醒的bug\n修复异常连接导致同步一直失败的bug',
+  ),
+  ChangelogEntry(
     '2.0.2',
     '优化启动速度\n重做提示指引\n允许云端公告在线编辑\n恢复了公告的同步状态\n修复了公告幽灵同步的bug',
   ),

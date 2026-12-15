@@ -8,7 +8,7 @@ import 'invite_dialog.dart';
 import 'theme.dart';
 import 'ui.dart';
 
-// 群组详情：标题、解散/退出、成员；公共群组保留屏蔽开关。
+// 群组详情：标题、解散/退出、成员；公共群组的屏蔽
 class GroupDetailPage extends StatefulWidget {
   const GroupDetailPage({super.key, required this.groupId});
 
@@ -54,7 +54,7 @@ class _GroupDetailPageState extends State<GroupDetailPage> {
     final ok = await showAppConfirm(
       context,
       title: dissolve ? '解散这个群组？' : '退出这个群组？',
-      message: dissolve ? '群内公告会一起删除' : null,
+      message: dissolve ? '群内的公告会被一起删除' : null,
       confirmLabel: dissolve ? '解散' : '退出',
       destructive: true,
     );
@@ -175,8 +175,10 @@ class _GroupDetailPageState extends State<GroupDetailPage> {
                 if (g.isPublic)
                   SwitchListTile(
                     title: const Text('屏蔽'),
-                    value: !g.visible,
-                    onChanged: (blocked) => _setVisible(g, !blocked),
+                    value: groupStore.publicBlocked || !g.visible,
+                    onChanged: groupStore.publicBlocked
+                        ? null
+                        : (blocked) => _setVisible(g, !blocked),
                   ),
                 if (!g.isPublic) ...[
                   Padding(

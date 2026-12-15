@@ -13,7 +13,7 @@ import 'limits.dart';
 import 'model.dart';
 import 'server_config.dart';
 
-// 云端页里一条公告要显示成什么
+// 云端页里公告的显示内容
 enum CloudTag { added, modified, conflict, removed }
 
 extension CloudTagView on CloudTag {
@@ -25,7 +25,7 @@ extension CloudTagView on CloudTag {
   };
 }
 
-// 云端页的一条：云端行 + 本机同一条内容（有的话）
+// 云端页的一条：云端行 + 本机同一条内容（如果有）
 class CloudItem {
   const CloudItem({
     required this.tag,
@@ -35,6 +35,9 @@ class CloudItem {
     this.announcementId = '',
     this.groupIds = const <String>{},
     this.groupNames = const [],
+    this.changePerson = '',
+    this.changeTime = 0,
+    this.changeAction = '',
   });
 
   final CloudTag tag;
@@ -49,6 +52,11 @@ class CloudItem {
   final String announcementId;
   final Set<String> groupIds;
   final List<String> groupNames;
+
+  // 最新变动人 / 时间 / 动作（创建、修改），只看可见且存活的行
+  final String changePerson;
+  final int changeTime;
+  final String changeAction;
 
   String get id => announcementId.isNotEmpty ? announcementId : entry.id;
   Block? get block => entry.block;
@@ -69,8 +77,8 @@ class SwitchResult {
 bool isOwnBlock(StoredBlock e) =>
     e.authorId.isEmpty || e.authorId == accountStore.memberId;
 
-// 同步引擎：按群拉服务端变更进云端镜像、推本机明确要同步的改动。
-// 一条公告跨群共用一个逻辑 id，每个群服务端各有一行。
+// 同步引擎：按群拉服务端变更进云端镜像、推本机明确要同步的改动
+// 一条公告跨群共用一个逻辑 id，每个群服务端各有一行
 class SyncEngine extends ChangeNotifier {
   SyncEngine({required this.store, required this.api, required this.cloud});
 
@@ -84,8 +92,8 @@ class SyncEngine extends ChangeNotifier {
   int _serverNow = 0;
   Future<void>? _pendingSync;
 
-  // 同步和改同步范围不能交叉执行：否则删掉的云端行会被旧绑定重新写回去，
-  // 公告就“游离”在云端了。所有会改云端绑定的操作都排到这一条链上。
+  // 同步和改同步范围不能交叉执行：否则删掉的云端行会被旧绑定重新写回去
+  // 公告就“游离”在云端了。所有会改云端绑定的操作都排到这一条链上
   Future<void> _chain = Future.value();
 
   Future<T> _locked<T>(Future<T> Function() action) {
@@ -141,6 +149,46 @@ class SyncEngine extends ChangeNotifier {
     ];
   }
 
+  String _personOf(CloudEntry row) {
+    if (row.updatedBy == 'admin') return '';
+    final name = row.updatedByName.trim();
+    return name.isNotEmpty ? name : row.author.trim();
+  }
+
+  // 最新改动：修改过取最新修改行；都是新建取最早一行；没有存活行表示已删除
+  ({String person, int time, String action}) _changeOf(
+    List<CloudEntry> rows,
+    List<CloudEntry> liveRows,
+  ) {
+    if (liveRows.isEmpty) {
+      if (rows.isEmpty) return (person: '', time: 0, action: '');
+      final last = _pickLatest(rows);
+      return (person: _personOf(last), time: last.updatedAt, action: '');
+    }
+    final modified = liveRows
+        .where((e) => e.version > 1)
+        .toList(growable: false);
+    if (modified.isNotEmpty) {
+      final row = _pickLatest(modified);
+      return (person: _personOf(row), time: row.updatedAt, action: '修改');
+    }
+    var earliest = liveRows.first;
+    for (final row in liveRows.skip(1)) {
+      if (row.updatedAt < earliest.updatedAt ||
+          (row.updatedAt == earliest.updatedAt &&
+              (row.version < earliest.version ||
+                  (row.version == earliest.version &&
+                      row.id.compareTo(earliest.id) < 0)))) {
+        earliest = row;
+      }
+    }
+    return (
+      person: earliest.author.trim(),
+      time: earliest.updatedAt,
+      action: '创建',
+    );
+  }
+
   // ---------- 云端页 ----------
 
   List<CloudItem> get cloudItems {
@@ -190,6 +238,7 @@ class SyncEngine extends ChangeNotifier {
           for (final r in liveRows)
             if (r.groupId.isNotEmpty) r.groupId,
         };
+        final change = _changeOf(rows, liveRows);
         items.add(
           CloudItem(
             tag: CloudTag.added,
@@ -198,6 +247,9 @@ class SyncEngine extends ChangeNotifier {
             announcementId: key,
             groupIds: groupIds,
             groupNames: _namesOf(groupIds),
+            changePerson: change.person,
+            changeTime: change.time,
+            changeAction: change.action,
           ),
         );
         continue;
@@ -234,12 +286,18 @@ class SyncEngine extends ChangeNotifier {
       }
       if (tag == null) continue;
 
-      final groupIds = <String>{
-        for (final g in local.syncIds.keys)
-          if (visible.contains(g)) g,
-        for (final r in rows)
+      final liveGroupIds = <String>{
+        for (final r in liveRows)
           if (r.groupId.isNotEmpty) r.groupId,
       };
+      final groupIds = liveGroupIds.isNotEmpty
+          ? liveGroupIds
+          : <String>{
+              for (final r in rows)
+                if (r.groupId.isNotEmpty) r.groupId,
+              for (final g in local.syncIds.keys)
+                if (visible.contains(g)) g,
+            };
       final CloudEntry primary;
       if (pendingModified.isNotEmpty) {
         primary = _pickLatest(pendingModified);
@@ -248,6 +306,7 @@ class SyncEngine extends ChangeNotifier {
       } else {
         primary = _pickLatest(liveRows);
       }
+      final change = _changeOf(rows, liveRows);
       items.add(
         CloudItem(
           tag: tag,
@@ -257,6 +316,9 @@ class SyncEngine extends ChangeNotifier {
           announcementId: key,
           groupIds: groupIds,
           groupNames: _namesOf(groupIds),
+          changePerson: change.person,
+          changeTime: change.time,
+          changeAction: change.action,
         ),
       );
     }
@@ -342,7 +404,9 @@ class SyncEngine extends ChangeNotifier {
 
     String? failure;
     try {
-      if (!groupStore.loaded || groupStore.groups.isEmpty) {
+      if (!groupStore.loaded ||
+          groupStore.groups.isEmpty ||
+          groupStore.error != null) {
         await groupStore.load(force: true);
       }
       if (groupStore.error != null) failure ??= groupStore.error;
@@ -574,21 +638,34 @@ class SyncEngine extends ChangeNotifier {
       if (!out.conflict) {
         entry.syncVersions[b.groupId] = out.version;
         entry.conflictGroups.remove(b.groupId);
-        cloud.putRemote(
-          RemoteBlock(
-            id: b.remoteId,
-            announcementId: entry.announcementId,
-            block: sent,
-            version: out.version,
-            updatedAt: sentAt,
-            updatedBy: entry.updatedBy,
-            deleted: false,
-            groupId: b.groupId,
-            authorId: accountStore.memberId,
-            author: accountStore.username,
-            originId: entry.originId,
-          ),
-        );
+        final item = out.item;
+        if (item != null) {
+          cloud.putRemote(item);
+        } else {
+          final existing = cloud.entryOf(b.remoteId);
+          cloud.putRemote(
+            RemoteBlock(
+              id: b.remoteId,
+              announcementId: entry.announcementId,
+              block: sent,
+              version: out.version,
+              updatedAt: sentAt,
+              updatedBy: accountStore.memberId,
+              updatedByName: accountStore.username,
+              createdAt: existing?.createdAt ?? 0,
+              deleted: false,
+              groupId: b.groupId,
+              authorId: entry.authorId.isNotEmpty
+                  ? entry.authorId
+                  : (existing?.authorId ?? accountStore.memberId),
+              author: existing != null && existing.author.isNotEmpty
+                  ? existing.author
+                  : accountStore.username,
+              allowOthers: existing?.allowOthers ?? true,
+              originId: entry.originId,
+            ),
+          );
+        }
         continue;
       }
       final item = out.item;
@@ -801,6 +878,7 @@ class SyncEngine extends ChangeNotifier {
   CloudItem? _findItem(String id) {
     for (final item in cloudItems) {
       if (item.id == id || item.entry.id == id) return item;
+      if (item.entries.any((e) => e.id == id)) return item;
     }
     return null;
   }
@@ -1004,7 +1082,7 @@ class SyncEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ---------- 云端公告直接编辑（所有人都可以改/删别人上传的公告） ----------
+  // ---------- 云端公告直接编辑 ----------
 
   Future<void> editCloudBlock(
     Block block, {
@@ -1081,6 +1159,85 @@ class SyncEngine extends ChangeNotifier {
     ),
   );
 
+  // 删除云端公告：一次删掉这条公告在所有可见群的副本
+  Future<void> deleteCloudItem(
+    String id, {
+    String groupId = '',
+    int baseVersion = 0,
+  }) => _locked(
+    () => _deleteCloudItem(id, groupId: groupId, baseVersion: baseVersion),
+  );
+
+  Future<void> _deleteCloudItem(
+    String id, {
+    String groupId = '',
+    int baseVersion = 0,
+  }) async {
+    final item = _findItem(id);
+    if (item != null) {
+      final alive = item.entries
+          .where((e) => !e.deleted && e.block != null)
+          .toList(growable: false);
+      final dead = item.entries.where((e) => e.deleted).toList(growable: false);
+      if (alive.isNotEmpty || dead.isNotEmpty) {
+        for (final row in alive) {
+          if (row.groupId.isEmpty) continue;
+          await _deleteCloudBlock(
+            remoteId: row.id,
+            groupId: row.groupId,
+            baseVersion: row.version,
+          );
+        }
+        for (final row in dead) {
+          cloud.forget(row.id);
+          final local = row.groupId.isEmpty
+              ? null
+              : store.entryForRemote(row.id, row.groupId);
+          if (local == null) continue;
+          local.syncIds.remove(row.groupId);
+          local.syncVersions.remove(row.groupId);
+          local.conflictGroups.remove(row.groupId);
+          if (local.syncIds.isEmpty) {
+            local.dirty = false;
+            local.deleted = false;
+            local.originId = '';
+          }
+        }
+        if (dead.isNotEmpty) {
+          await store.commit();
+          await cloud.commit();
+          notifyListeners();
+        }
+        return;
+      }
+    }
+    CloudEntry? fallback;
+    if (groupId.isEmpty) {
+      fallback = cloud.entryOf(id);
+      if (fallback == null) {
+        for (final e in cloud.entries) {
+          if (e.announcementId == id) {
+            fallback = e;
+            break;
+          }
+        }
+      }
+    }
+    final remoteId = fallback?.id ?? id;
+    final targetGroup = groupId.isNotEmpty
+        ? groupId
+        : (fallback?.groupId ?? '');
+    if (targetGroup.isEmpty) throw ApiException('公告不存在');
+    final base = fallback != null && fallback.version > baseVersion
+        ? fallback.version
+        : baseVersion;
+    await _deleteCloudBlock(
+      remoteId: remoteId,
+      groupId: targetGroup,
+      baseVersion: base,
+    );
+  }
+
   Future<void> _deleteCloudBlock({
     required String remoteId,
     required String groupId,
@@ -1154,6 +1311,8 @@ class SyncEngine extends ChangeNotifier {
     author: entry.author,
     allowOthers: entry.allowOthers,
     originId: entry.originId,
+    updatedByName: entry.updatedByName,
+    createdAt: entry.createdAt,
   );
 
   // 先把本地图片按内容哈希传上去；已存在时服务端幂等跳过

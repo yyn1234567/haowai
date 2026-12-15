@@ -11,8 +11,7 @@ import 'native.dart';
 import 'theme.dart';
 import 'ui.dart';
 
-// 登录引导：第 1 页用真实姓名认人，第 2 页选公告接收渠道。
-// 2.0.1 起不在第一次启动时自动打开，只从“成为262的一员”进入。
+// 登录引导
 class OnboardingPage extends StatefulWidget {
   const OnboardingPage({super.key, this.canCancel = false});
 
@@ -60,7 +59,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
       return;
     }
     if (nickname.isEmpty) {
-      _snack('请起一个昵称');
+      _snack('请取一个昵称');
       return;
     }
     if (_busy) return;
@@ -283,7 +282,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
     setState(() => _action = 'create');
     try {
       await groupStore.create(name);
-      // 新建完不弹识别码，直接显示在新群组那一行
+      // 新建完直接显示在新群组那一行
       if (mounted) _snack('群组已创建');
     } on ApiException catch (e) {
       _snack(e.message);
@@ -377,7 +376,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
               ),
               const SizedBox(height: AppSpace.xl),
               Text(
-                '确认你的地位',
+                '起一个好听的昵称吧！',
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
@@ -391,7 +390,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 textInputAction: TextInputAction.done,
                 onSubmitted: (_) => _next(),
                 decoration: const InputDecoration(
-                  hintText: '起一个易于被认出的昵称吧！',
+                  hintText: 'Ｏ(≧▽≦)Ｏ ',
                   counterText: '',
                 ),
               ),

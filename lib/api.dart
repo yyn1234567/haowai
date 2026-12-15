@@ -24,6 +24,11 @@ String _imageContentType(String name) {
   return 'image/jpeg';
 }
 
+bool isConnectionFailure(String? message) {
+  if (message == null || message.isEmpty) return false;
+  return message.contains('无法连接服务器') || message.contains('连接超时');
+}
+
 // 接口异常。status 是 HTTP 状态码，401 时用来判断要不要重新登录
 class ApiException implements Exception {
   ApiException(this.message, {this.status, this.data});
@@ -53,6 +58,8 @@ class RemoteBlock {
     this.allowOthers = true,
     this.originId = '',
     this.groupName = '',
+    this.updatedByName = '',
+    this.createdAt = 0,
   });
 
   final String id;
@@ -68,6 +75,8 @@ class RemoteBlock {
   final bool allowOthers;
   final String originId;
   final String groupName;
+  final String updatedByName;
+  final int createdAt;
 
   factory RemoteBlock.fromJson(Map<String, dynamic> j) {
     final deleted = (j['deleted'] as bool?) ?? false;
@@ -87,6 +96,8 @@ class RemoteBlock {
       allowOthers: (j['allow_others'] as bool?) ?? true,
       originId: (j['origin_id'] as String?) ?? '',
       groupName: (j['group_name'] as String?) ?? '',
+      updatedByName: (j['updated_by_name'] as String?) ?? '',
+      createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -131,6 +142,7 @@ class PopupItem {
     required this.body,
     required this.kind,
     required this.createdAt,
+    this.read = false,
   });
 
   final String id;
@@ -139,14 +151,24 @@ class PopupItem {
   // normal / important
   final String kind;
   final int createdAt;
+  final bool read;
 
   bool get important => kind != 'normal';
+
+  PopupItem markedRead() => PopupItem(
+    id: id,
+    body: body,
+    kind: kind,
+    createdAt: createdAt,
+    read: true,
+  );
 
   factory PopupItem.fromJson(Map<String, dynamic> j) => PopupItem(
     id: (j['id'] as String?) ?? '',
     body: (j['body'] as String?) ?? '',
     kind: (j['kind'] as String?) ?? 'important',
     createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
+    read: (j['read'] as bool?) ?? false,
   );
 }
 
@@ -161,7 +183,7 @@ class Api {
   http.Client _client;
   final bool _ownsClient;
 
-  // 登录后由 AccountStore 写入；没登录（离线模式）保持 null
+  // 登录后由 AccountStore 写入；离线状态保持 null
   String? memberToken;
 
   // 切换服务器只改这个字段，不替换实例：已持有 appApi 的页面和缓存会自动跟上
@@ -251,7 +273,7 @@ class Api {
 
   // ---------- 登录 / 群组 ----------
 
-  // 登录：真实姓名认人，昵称只是显示名；返回 token 和群组列表
+  // 登录；返回 token 和群组列表
   Future<Map<String, dynamic>> session({
     required String name,
     required String nickname,
@@ -398,6 +420,18 @@ class Api {
     final r = await _send(
       () => _client.post(
         _u('/api/messages/read'),
+        headers: _headers(json: true),
+        body: '{}',
+      ),
+    );
+    final data = _body(r);
+    if (!_ok(r)) _fail(r, data);
+  }
+
+  Future<void> clearMessages() async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/messages/clear'),
         headers: _headers(json: true),
         body: '{}',
       ),
@@ -598,10 +632,16 @@ class Api {
   // ---------- 首页弹窗 ----------
 
   // 拉这台设备还没确认过的弹窗，服务端按发布时间从早到晚给
-  Future<List<PopupItem>> popups({required String device}) async {
+  Future<List<PopupItem>> popups({
+    required String device,
+    bool inbox = false,
+  }) async {
     final r = await _send(
       () => _client.get(
-        _u('/api/popups?device=${Uri.encodeQueryComponent(device)}'),
+        _u(
+          '/api/popups?device=${Uri.encodeQueryComponent(device)}'
+          '${inbox ? '&inbox=1' : ''}',
+        ),
         headers: _headers(),
       ),
     );

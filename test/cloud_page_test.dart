@@ -42,6 +42,7 @@ Future<void> _pump(
   List<CloudItem> items, {
   List<ConflictCopy> conflicts = const [],
   Set<String> hiddenIds = const {},
+  Map<String, String> groupNames = const {},
 }) async {
   tester.view.physicalSize = const Size(360, 720);
   tester.view.devicePixelRatio = 1;
@@ -56,7 +57,7 @@ Future<void> _pump(
           onRefresh: () async {},
           onOpen: (_) {},
           hiddenIds: hiddenIds,
-          groupNameOf: (_) => '',
+          groupNameOf: (id) => groupNames[id] ?? '',
           conflicts: conflicts,
           onClearConflicts: () async {},
         ),
@@ -129,6 +130,100 @@ void main() {
   testWidgets('云端页为空时给出提示', (tester) async {
     await _pump(tester, const []);
     expect(find.text('云端没有新内容'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('云端公告显示群组、最新变动人、时间与创建/修改', (tester) async {
+    final created = DateTime(2026, 12, 11, 9, 30);
+    final modified = DateTime(2026, 12, 10, 10, 5);
+    await _pump(tester, [
+      CloudItem(
+        tag: CloudTag.added,
+        entry: _live(_b('a1', '新公告', 1000)),
+        groupIds: const {'g609'},
+        groupNames: const ['609'],
+        changePerson: '张三',
+        changeTime: created.millisecondsSinceEpoch,
+        changeAction: '创建',
+      ),
+      CloudItem(
+        tag: CloudTag.modified,
+        entry: _live(_b('b1', '改过的公告', 2000)),
+        local: _b('b1', '旧内容', 2000),
+        groupIds: const {'public'},
+        groupNames: const ['公共群组'],
+        changePerson: '李四',
+        changeTime: modified.millisecondsSinceEpoch,
+        changeAction: '修改',
+      ),
+      CloudItem(
+        tag: CloudTag.removed,
+        entry: _tombstone('d1'),
+        local: _b('d1', '被删的公告', 4000),
+        groupIds: const {'public'},
+        groupNames: const ['公共群组'],
+        changePerson: '王五',
+        changeTime: modified.millisecondsSinceEpoch,
+        changeAction: '',
+      ),
+      CloudItem(
+        tag: CloudTag.added,
+        entry: _live(_b('e1', '没有变动动作', 5000)),
+        groupIds: const {'g609'},
+        groupNames: const ['不分组'],
+        changePerson: '赵六',
+        changeTime: modified.millisecondsSinceEpoch,
+        changeAction: '',
+      ),
+    ]);
+
+    expect(find.text('609 · 张三 · 12-11 09:30 创建'), findsOneWidget);
+    expect(find.text('公共群组 · 李四 · 12-10 10:05 修改'), findsOneWidget);
+    expect(find.text('公共群组 · 王五 · 云端已删除'), findsOneWidget);
+    expect(find.text('不分组 · 赵六'), findsOneWidget);
+    expect(find.textContaining('更新'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('群筛选按公告实际所在的存活群工作', (tester) async {
+    final t = DateTime(2026, 12, 10, 10).millisecondsSinceEpoch;
+    await _pump(
+      tester,
+      [
+        CloudItem(
+          tag: CloudTag.added,
+          entry: _live(_b('a1', '私人群公告', 1000)),
+          groupIds: const {'g609'},
+          groupNames: const ['609'],
+          changePerson: '甲',
+          changeTime: t,
+          changeAction: '创建',
+        ),
+        CloudItem(
+          tag: CloudTag.added,
+          entry: _live(_b('b1', '两个群公告', 2000)),
+          groupIds: const {'public', 'g609'},
+          groupNames: const ['公共群组', '609'],
+          changePerson: '乙',
+          changeTime: t,
+          changeAction: '创建',
+        ),
+      ],
+      groupNames: const {'public': '公共群组', 'g609': '609'},
+    );
+
+    expect(find.text('私人群公告'), findsOneWidget);
+    expect(find.text('两个群公告'), findsOneWidget);
+
+    await tester.tap(find.text('公共群组'));
+    await tester.pumpAndSettle();
+    expect(find.text('私人群公告'), findsNothing);
+    expect(find.text('两个群公告'), findsOneWidget);
+
+    await tester.tap(find.text('609'));
+    await tester.pumpAndSettle();
+    expect(find.text('私人群公告'), findsOneWidget);
+    expect(find.text('两个群公告'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

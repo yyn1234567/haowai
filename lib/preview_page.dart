@@ -56,7 +56,7 @@ class PreviewPage extends StatefulWidget {
   // 上云 / 修改同步范围
   final Future<void> Function()? onOpenSyncScope;
 
-  // 云端公告的在线编辑入口（编辑别人的公告也可以）
+  // 云端公告的在线编辑入口
   final Future<void> Function()? onEdit;
 
   @override
@@ -192,7 +192,7 @@ class _PreviewPageState extends State<PreviewPage> {
         return;
       }
     }
-    // 只有开过又被关掉才提示；从没开过的不打扰
+    // 只有开过又被关掉才提示
     if (!mounted || !reminderStore.calendarEverGranted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -724,7 +724,7 @@ class _TimeBlock extends StatelessWidget {
   }
 }
 
-// 倒计时自己每秒刷新，只重建这一小段文字，不重建整页
+// 倒计时每秒刷新，只重建这一小段文字
 class _CountdownText extends StatefulWidget {
   const _CountdownText({
     required this.start,

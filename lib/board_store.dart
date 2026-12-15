@@ -68,10 +68,10 @@ class BlockBinding {
   final int version;
 }
 
-// 本地一条公告 + 同步元数据。
+// 本地一条公告 + 同步元数据
 //
 // 2.0.1 起一条公告可以同时同步到多个群：syncIds 保存每个群对应的服务端行 id，
-// syncVersions 保存每个群最后一次对齐的版本。本地新公告两个表都是空的。
+// syncVersions 保存每个群最后一次对齐的版本。本地新公告两个表都是空的
 class StoredBlock {
   StoredBlock({
     required this.block,
@@ -213,7 +213,7 @@ class BoardStore extends ChangeNotifier {
 
   static const _schema = 7;
 
-  // 2.0.0 把 1.x 的数据统一挂到 609 群；2.0.1 起没有绑定群的一律算本地公告。
+  //2.0.1 起没有绑定群的一律算本地公告
   static const legacyGroupId = 'g609';
 
   // 1.5.x 的本地缓存键；现在只在新版本第一次成功加载后清掉，不再读取
@@ -389,7 +389,7 @@ class BoardStore extends ChangeNotifier {
       _deviceId = _newId();
       _blockWrites = true;
       await _preserveCorrupt(existing.first);
-      _fail('本机数据文件损坏，已进入只读模式；请先导出或联系开发者');
+      _fail('本机数据文件损坏，已进入只读模式；请先导出或联系开发者（骗你的联系了也没用）');
       _loaded = true;
       await _cleanupLegacyPrefs();
       notifyListeners();
@@ -852,8 +852,8 @@ class BoardStore extends ChangeNotifier {
     await _save();
   }
 
-  // 全量拉取后对账：这个群里已经不存在的服务端行，本机也不再算“已上云”。
-  // 内容保留成本地公告，墓碑直接清掉，避免回档后永远显示“已同步”。
+  // 全量拉取后对账：这个群里已经不存在的服务端行，本机也不再算“已上云”
+  // 内容保留成本地公告，墓碑直接清掉，避免全量同步后永远显示“已同步”
   Future<void> pruneGroupBindings(
     String groupId,
     Set<String> keepRemoteIds,
@@ -863,7 +863,7 @@ class BoardStore extends ChangeNotifier {
     for (final e in _entries.values) {
       final remoteId = e.syncIds[groupId];
       if (remoteId == null || keepRemoteIds.contains(remoteId)) continue;
-      // version 0 是还没推上去的新绑定，不属于“回档后消失的旧行”
+      // version 0 是还没推上去的新绑定，不属于“全量同步后消失的旧行”
       if ((e.syncVersions[groupId] ?? 0) <= 0) continue;
       e.syncIds.remove(groupId);
       e.syncVersions.remove(groupId);
@@ -1041,8 +1041,8 @@ class BoardStore extends ChangeNotifier {
 
   // ---------- 同步 ----------
 
-  // 推送完某个群后，把版本对到服务端；内容没再变就把 dirty 清掉。
-  // 多群推送时传 clearDirty:false，等所有群都成功后再统一清，避免中途失败丢改动。
+  // 推送完某个群后，把版本对到服务端；内容没再变就把 dirty 清掉
+  // 多群推送时传 clearDirty:false，等所有群都成功后再统一清，避免中途失败丢改动
   Future<void> markPushed(
     String id,
     String groupId,

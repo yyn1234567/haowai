@@ -36,9 +36,11 @@ void main() {
     final first = items.firstWhere((e) => e['key'] == 'a#100000');
     final second = items.firstWhere((e) => e['key'] == 'a#200000');
     expect(first['text'], '考试时间');
+    expect(first['end'], 110000);
     expect(first['leads'], [0, 60, 1440]);
     expect(first['triggerAt'], 13600);
     expect(second['text'], '报名截止');
+    expect(second['end'], 200000);
     expect(second['leads'], [0]);
 
     // 重开 App 后还在
@@ -46,6 +48,25 @@ void main() {
     await again.load();
     expect(again.leadsOf('a', 100000), [86400, 3600, 0]);
     expect(again.leadsOf('a', 200000), [0]);
+  });
+
+  test('时间段传真实结束时间，时间点的结束时间等于开始', () async {
+    final store = ReminderStore();
+    await store.load();
+    final block = _block('a', const [
+      BlockTime(start: 100000, end: 160000, note: '活动'),
+      BlockTime(start: 200000, note: '截止'),
+    ]);
+    await store.setLeads('a', 100000, [0]);
+    await store.setLeads('a', 200000, [0]);
+
+    final items = store.buildSchedule([block], 1000);
+    final ranged = items.firstWhere((e) => e['key'] == 'a#100000');
+    final point = items.firstWhere((e) => e['key'] == 'a#200000');
+    expect(ranged['start'], 100000);
+    expect(ranged['end'], 160000);
+    expect(point['start'], 200000);
+    expect(point['end'], 200000);
   });
 
   test('过去的提醒点丢弃，全部都过去时退回开始时提醒', () async {

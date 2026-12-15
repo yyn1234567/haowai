@@ -22,7 +22,7 @@ String leadBeforeLabel(int seconds) {
   return '$seconds 秒前';
 }
 
-// 一个时间上的提醒说明，例如：
+// 一个时间上的提醒说明
 String reminderNoticeText(BlockTime time, List<int> leads) {
   if (leads.isEmpty) return '';
   final verb = time.isRange ? '开始' : '截止';
@@ -93,7 +93,7 @@ class ReminderStore extends ChangeNotifier {
   int get customLead => _customLead;
   bool get calendarAsked => _calendarAsked;
 
-  // 日历权限是否成功开启过：用来区分“从没开过”（不打扰）和“开过又被关掉”
+  // 日历权限是否成功开启过：用来区分“从没开过”和“开过又被关掉”
   bool get calendarEverGranted => _calendarGranted;
 
   int get calendarRevision => _calendarRev;
@@ -368,6 +368,7 @@ class ReminderStore extends ChangeNotifier {
           'title': b.title,
           'text': t.label,
           'start': t.start,
+          'end': t.isRange ? t.end : t.start,
           'leads': minutes,
           'triggerAt': t.start - maxMinutes * 60,
         });

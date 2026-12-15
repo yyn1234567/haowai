@@ -35,10 +35,9 @@ Future<void> main() async {
     cloudStore.load(),
     accountStore.load(),
   ]);
-  // 2.0.1 起第一次启动直接进主界面（离线），引导只在点“成为262的一员”时打开。
   if (!accountStore.onboarded) await accountStore.enterOffline();
   if (accountStore.online) await groupStore.loadCache();
-  // 图片搬运/回收放到首帧之后，不影响启动。
+  // 图片搬运/回收放到首帧之后，不影响启动
   unawaited(ImageStore.instance.migrateFromTemp());
   runApp(const HaowaiApp());
   // 启动后回收没有被任何公告引用、且超过保护期的本地图片

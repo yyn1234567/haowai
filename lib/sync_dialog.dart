@@ -7,8 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'groups.dart';
 import 'theme.dart';
 
-// “同步公告 / 修改同步范围”弹窗里记住上次勾选；默认规则：
-// 上次勾的 > 第一个加入的私有群 > 没有私有群才勾公共群。
+// “同步公告 / 修改同步范围”弹窗里记忆上次选择
 class SyncScopePrefs {
   static const _key = 'sync_scope_last_v1';
 

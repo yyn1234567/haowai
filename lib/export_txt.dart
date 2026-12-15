@@ -4,7 +4,7 @@ import 'limits.dart';
 import 'model.dart';
 import 'time_display.dart';
 
-// 导出/导入用的纯文本格式：
+// 导出/导入用的纯文本格式
 
 const imageMarker = '[图片]';
 const _sourcePrefix = '出处 ';

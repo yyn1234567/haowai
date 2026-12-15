@@ -6,7 +6,7 @@ import 'sync_engine.dart';
 import 'theme.dart';
 import 'ui.dart';
 
-// 云端页：按群显示云端内容；隐藏的公告在右下角“隐”按钮打开的隐藏页里。
+// 云端页：按群显示云端内容；隐藏的公告在右下角“隐”按钮打开的隐藏页里
 class CloudPage extends StatefulWidget {
   const CloudPage({
     super.key,

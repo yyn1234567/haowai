@@ -21,6 +21,7 @@ data class CalendarReminderItem(
     val title: String,
     val text: String,
     val startAt: Long,
+    val endAt: Long,
     val leads: List<Int>,
 )
 
@@ -43,8 +44,6 @@ object CalendarReminderScheduler {
     private const val CALENDAR_NAME = "号外提醒"
     private const val ACCOUNT_NAME = "号外"
     private const val ACCOUNT_TYPE = CalendarContract.ACCOUNT_TYPE_LOCAL
-
-    private const val EVENT_MINUTES = 30L * 60L * 1000L
 
     fun hasPermission(context: Context): Boolean {
         return context.checkSelfPermission(Manifest.permission.READ_CALENDAR) ==
@@ -284,12 +283,13 @@ object CalendarReminderScheduler {
         calendarId: Long,
     ): ContentValues {
         val startMs = item.startAt * 1000L
+        val endMs = maxOf(item.endAt, item.startAt) * 1000L
         return ContentValues().apply {
             put(Events.CALENDAR_ID, calendarId)
             put(Events.TITLE, item.title.ifBlank { "公告" })
             put(Events.DESCRIPTION, item.text)
             put(Events.DTSTART, startMs)
-            put(Events.DTEND, startMs + EVENT_MINUTES)
+            put(Events.DTEND, endMs)
             put(Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
             put(Events.HAS_ALARM, 1)
             put(Events.AVAILABILITY, Events.AVAILABILITY_FREE)
@@ -401,6 +401,7 @@ object CalendarReminderScheduler {
             val o = arr.optJSONObject(i) ?: continue
             val key = o.optString("key", "")
             val startAt = o.optLong("start", 0)
+            val rawEnd = o.optLong("end", 0)
             val leads = mutableListOf<Int>()
             o.optJSONArray("leads")?.let { array ->
                 for (j in 0 until array.length()) {
@@ -421,6 +422,11 @@ object CalendarReminderScheduler {
                     title = o.optString("title", ""),
                     text = o.optString("text", ""),
                     startAt = startAt,
+                    endAt = if (rawEnd <= 0 || rawEnd < startAt) {
+                        startAt
+                    } else {
+                        rawEnd
+                    },
                     leads = leads.distinct().sortedDescending(),
                 )
             )
@@ -458,7 +464,7 @@ object CalendarReminderScheduler {
         item: CalendarReminderItem,
         leads: List<Int>,
         calendarId: Long,
-    ): String = "$calendarId|${item.startAt}|${item.title}|${item.text}|" +
+    ): String = "$calendarId|${item.startAt}|${item.endAt}|${item.title}|${item.text}|" +
         leads.joinToString(",")
 
     private fun loadFingerprints(context: Context): Map<String, String> {

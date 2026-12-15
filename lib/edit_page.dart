@@ -61,13 +61,13 @@ class _EditPageState extends State<EditPage> {
   // 打开编辑页时的版本时间；保存前比对，避免覆盖别处的修改
   int? _originalUpdatedAt;
 
-  // 已有图片（本地库文件名）和本次新选、还没落盘的图片放在同一个列表里，
+  // 已有图片（本地库文件名）和本次新选、还没落盘的图片放在同一个列表里
   late List<_EditorImage> _images;
 
   bool _saving = false;
   bool _picking = false;
 
-  // 标题错误就地显示，不再只弹底部提示（键盘弹起时容易被挡）
+  // 标题错误就地显示
   String? _titleError;
 
   bool get _isNew => widget.block == null;
@@ -314,7 +314,7 @@ class _EditPageState extends State<EditPage> {
 
   void _removeImage(int index) {
     setState(() => _images.removeAt(index));
-    // 图片库按引用清理，不在这里删文件，避免误删其它公告共用的图。
+    // 图片库按引用清理，不在这里删文件，避免误删其它公告共用的图
   }
 
   void _previewImage(int index) {
@@ -376,7 +376,7 @@ class _EditPageState extends State<EditPage> {
     final onBothSides =
         cloud == null && id != null && entry != null && entry.uploaded;
 
-    // 已经在云端的那条：先问清这次修改落到哪边（设置里可设默认）
+    // 已经在云端的那条：先确认修改落到哪边
     final preset = defaultActions.overwriteAction;
     var target = switch (preset) {
       EditTarget.ask => 'sync',
@@ -495,7 +495,7 @@ class _EditPageState extends State<EditPage> {
     } on BoardConflictException {
       if (!mounted) return;
       setState(() => _saving = false);
-      _snack('这条公告刚被改过，请返回重新打开');
+      _snack('这条公告刚刚被修改，请前往确认');
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -507,7 +507,7 @@ class _EditPageState extends State<EditPage> {
     final block = widget.block!;
     final cloud = widget.cloud;
 
-    // 云端公告：所有人都有权删，但删掉后整个群都看不到，先确认
+    // 云端公告的删除前确认
     if (cloud != null) {
       final ok = await showAppConfirm(
         context,
@@ -518,8 +518,8 @@ class _EditPageState extends State<EditPage> {
       if (!ok || !mounted) return;
       setState(() => _saving = true);
       try {
-        await syncEngine.deleteCloudBlock(
-          remoteId: cloud.remoteId,
+        await syncEngine.deleteCloudItem(
+          cloud.remoteId,
           groupId: cloud.groupId,
           baseVersion: cloud.version,
         );
@@ -1058,7 +1058,7 @@ class _EditorImage {
   bool get isLocal => name == null;
 }
 
-// 编辑页里的一个时间：说明输入框 + 开始/结束时间 + 自己的点/段类型
+// 编辑页里的一个时间：说明 + 开始/结束 + 点/段类型
 class _TimeEntry {
   _TimeEntry({
     required this.note,
@@ -1075,7 +1075,7 @@ class _TimeEntry {
   void dispose() => note.dispose();
 }
 
-// 紧凑的“点/段”切换：点一下在时间点和时间段之间切换
+// “时间点/时间段”切换
 class _TimeTypeToggle extends StatelessWidget {
   const _TimeTypeToggle({
     super.key,
@@ -1129,7 +1129,7 @@ class _TimeTypeToggle extends StatelessWidget {
   }
 }
 
-// 附加信息用浅色输入框；空字段的提示文字要淡
+// 附加信息和空字段
 class _InputBox extends StatelessWidget {
   const _InputBox({
     required this.controller,

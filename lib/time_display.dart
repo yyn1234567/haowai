@@ -121,7 +121,7 @@ String formatExportTimeOf(BlockTime t) {
   return '$start - ${_exportPoint(t.end)}';
 }
 
-// 编辑页时间框：能相对显示就写「明天 09:00」，否则 12月8日 / 2027年1月1日，
+// 编辑页时间框：能相对显示就写「明天 09:00」，否则 12月8日 / 2027年1月1日
 String formatEditorTime(DateTime t) {
   final now = DateTime.now();
   final rel = relativeDayLabel(t, now);

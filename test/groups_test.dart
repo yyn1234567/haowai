@@ -1,7 +1,31 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:haowai/account.dart';
+import 'package:haowai/api.dart';
 import 'package:haowai/groups.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeGroupsApi extends Api {
+  _FakeGroupsApi() : super('http://fake');
+
+  Map<String, dynamic> groupsRaw = const {};
+  bool failClear = false;
+  int clearCalls = 0;
+
+  @override
+  Future<Map<String, dynamic>> groups() async => groupsRaw;
+
+  @override
+  Future<void> clearMessages() async {
+    clearCalls++;
+    if (failClear) throw ApiException('清除失败');
+  }
+}
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
   tearDown(() => groupStore.reset());
 
   test('群组解析成员、待处理邀请、通知和创建上限', () {
@@ -94,5 +118,85 @@ void main() {
     expect(invited.newMember, isTrue);
     expect(notFound.notFound, isTrue);
     expect(notFound.realName, '没有这个人');
+  });
+
+  test('public_blocked 随群组数据解析、写入缓存并在重置时清空', () async {
+    await accountStore.signIn(
+      const Account(
+        memberId: 'yyn',
+        username: '测试',
+        initials: 'yyn',
+        token: 'test-token',
+      ),
+    );
+    addTearDown(accountStore.clear);
+    final api = _FakeGroupsApi()
+      ..groupsRaw = {'groups': [], 'public_blocked': true};
+    final store = GroupStore(api);
+    await store.load(force: true);
+    expect(store.publicBlocked, isTrue);
+
+    final cached = GroupStore();
+    await cached.loadCache();
+    expect(cached.publicBlocked, isTrue);
+
+    store.reset();
+    expect(store.publicBlocked, isFalse);
+  });
+
+  test('清除消息只清通知，保留邀请、申请和待同意', () async {
+    final api = _FakeGroupsApi();
+    final store = GroupStore(api);
+    store.applyRaw({
+      'groups': [],
+      'invites': [
+        {
+          'group_id': 'g1',
+          'group_name': '群一',
+          'inviter': '测试',
+          'created_at': 100,
+        },
+      ],
+      'incoming': [
+        {
+          'group_id': 'g1',
+          'group_name': '群一',
+          'member_id': 'nx',
+          'username': '聂鑫',
+        },
+      ],
+      'pending': [
+        {'id': 'g2', 'name': '群二', 'kind': 'custom', 'pending': true},
+      ],
+      'messages': [
+        {'id': 1, 'body': '测试同意了你的邀请', 'read': false},
+        {'id': 2, 'body': '测试拒绝了你的邀请', 'read': false},
+      ],
+    });
+    expect(store.messages, hasLength(2));
+    expect(store.messageCount, 4);
+
+    await store.clearMessages();
+
+    expect(api.clearCalls, 1);
+    expect(store.messages, isEmpty);
+    expect(store.invites, hasLength(1));
+    expect(store.incoming, hasLength(1));
+    expect(store.pending, hasLength(1));
+    expect(store.messageCount, 2);
+  });
+
+  test('清除消息失败时保留本地通知', () async {
+    final api = _FakeGroupsApi()..failClear = true;
+    final store = GroupStore(api);
+    store.applyRaw({
+      'groups': [],
+      'messages': [
+        {'id': 1, 'body': '测试同意了你的邀请', 'read': false},
+      ],
+    });
+
+    await expectLater(store.clearMessages(), throwsA(isA<ApiException>()));
+    expect(store.messages, hasLength(1));
   });
 }

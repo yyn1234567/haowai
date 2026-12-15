@@ -21,7 +21,7 @@ import 'theme.dart';
 import 'ui.dart';
 
 // 设置页：显示 / 默认行为（登录后）/ 权限 / 数据 / 关于。
-// showJoinEntry 时（离线点标题进来）顶部多一行“成为262的一员”。
+// showJoinEntry 时（离线状态）顶部“成为262的一员”
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
@@ -97,7 +97,7 @@ class _SettingsPageState extends State<SettingsPage>
     if (mounted) setState(() => _calendarOn = granted);
   }
 
-  // 权限行：“去开启”统一跳系统设置，不再重新弹权限申请。
+  // 权限行：“去开启”跳系统设置
   Future<void> _openCalendar() async {
     await Native.openCalendarSettings();
   }
@@ -467,7 +467,7 @@ class _SettingsPageState extends State<SettingsPage>
     );
   }
 
-  // 右侧是动作图标：点一下直接执行（导入、导出、进入关于）
+  // 右侧是动作图标：点一下直接执行
   Widget _actionTile(String title, IconData icon, VoidCallback? onTap) {
     return ListTile(
       title: Text(title),

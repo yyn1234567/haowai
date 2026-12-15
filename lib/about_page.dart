@@ -4,6 +4,7 @@ import 'account.dart';
 import 'api.dart';
 import 'changelog.dart';
 import 'links.dart';
+import 'server_page.dart';
 import 'theme.dart';
 
 // 设置 - 关于。未登录时不提供检查更新，也不显示 GitHub 仓库。
@@ -66,6 +67,11 @@ class _AboutPageState extends State<AboutPage> {
     openLink(context, _repoUrl);
   }
 
+  void _openServer() {
+    Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => const ServerPage()));
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
@@ -106,6 +112,12 @@ class _AboutPageState extends State<AboutPage> {
             ),
           ),
           const SizedBox(height: 28),
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+            title: const Text('修改端口'),
+            trailing: const Icon(Icons.chevron_right, size: 18),
+            onTap: _openServer,
+          ),
           if (online)
             ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 20),

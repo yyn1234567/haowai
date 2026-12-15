@@ -5,7 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 
-// 当前登录的成员。token 由服务端签发，重装后用首字母+用户名重新换。
+// 当前登录的成员。token 由服务端签发，重装后用首字母+用户名重新换
 class Account {
   const Account({
     required this.memberId,
@@ -113,7 +113,7 @@ class AccountStore extends ChangeNotifier {
     } catch (_) {}
   }
 
-  // 改用户名：身份仍是名单首字母，重新登录时用新用户名。
+  // 改用户名：身份不变，重新登录时用新用户名
   Future<void> rename(String username) async {
     final a = _account;
     if (a == null) return;
@@ -126,7 +126,7 @@ class AccountStore extends ChangeNotifier {
     } catch (_) {}
   }
 
-  // 测试或清空本机数据用；界面上不提供退出登录
+  // 测试或清空本机数据用
   Future<void> clear() async {
     _account = null;
     _offline = false;

@@ -6,7 +6,7 @@ import 'hidden_store.dart';
 import 'sync_engine.dart';
 import 'theme.dart';
 
-// 隐藏页：云端页右下角“隐”进来；样式和云端页完全一致，点开后预览里取消隐藏。
+// 隐藏页：从云端页右下角“隐”图标进入
 class HiddenPage extends StatefulWidget {
   const HiddenPage({super.key, required this.onOpen});
 

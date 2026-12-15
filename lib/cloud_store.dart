@@ -23,6 +23,8 @@ class CloudEntry {
     this.allowOthers = true,
     this.originId = '',
     this.groupName = '',
+    this.updatedByName = '',
+    this.createdAt = 0,
   });
 
   final String id;
@@ -38,6 +40,8 @@ class CloudEntry {
   final bool allowOthers;
   final String originId;
   final String groupName;
+  final String updatedByName;
+  final int createdAt;
 
   factory CloudEntry.fromRemote(RemoteBlock rb) => CloudEntry(
     id: rb.id,
@@ -53,6 +57,8 @@ class CloudEntry {
     allowOthers: rb.allowOthers,
     originId: rb.originId,
     groupName: rb.groupName,
+    updatedByName: rb.updatedByName,
+    createdAt: rb.createdAt,
   );
 
   Map<String, dynamic> toJson() => {
@@ -68,6 +74,8 @@ class CloudEntry {
     'allow_others': allowOthers,
     'origin_id': originId,
     'group_name': groupName,
+    'updated_by_name': updatedByName,
+    'created_at': createdAt,
     if (block != null) 'block': block!.toJson(),
   };
 
@@ -92,6 +100,8 @@ class CloudEntry {
       allowOthers: (j['allow_others'] as bool?) ?? true,
       originId: (j['origin_id'] as String?) ?? '',
       groupName: (j['group_name'] as String?) ?? '',
+      updatedByName: (j['updated_by_name'] as String?) ?? '',
+      createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -156,7 +166,7 @@ class CloudStore extends ChangeNotifier {
         _entries[entry.id] = entry;
       } catch (_) {}
     }
-    // 1.x 的云端镜像没有群；旧数据归到 609 群
+    // 1.x 的云端镜像没有群；旧数据重放
     if (schema < 2) {
       for (final e in _entries.values) {
         if (e.groupId.isNotEmpty) continue;
@@ -174,6 +184,8 @@ class CloudStore extends ChangeNotifier {
           allowOthers: e.allowOthers,
           originId: e.originId,
           groupName: e.groupName,
+          updatedByName: e.updatedByName,
+          createdAt: e.createdAt,
         );
       }
     }
@@ -202,6 +214,8 @@ class CloudStore extends ChangeNotifier {
     String authorId = '',
     String author = '',
     bool allowOthers = true,
+    String updatedByName = '',
+    int createdAt = 0,
   }) {
     _entries[block.id] = CloudEntry(
       id: block.id,
@@ -215,6 +229,8 @@ class CloudStore extends ChangeNotifier {
       authorId: authorId,
       author: author,
       allowOthers: allowOthers,
+      updatedByName: updatedByName,
+      createdAt: createdAt,
     );
   }
 
@@ -222,7 +238,7 @@ class CloudStore extends ChangeNotifier {
     _entries.remove(id);
   }
 
-  // 某个群回档/换代时只清这个群的镜像
+  // 某个群全量同步/换代时只清这个群的镜像
   void removeGroup(String groupId) {
     _entries.removeWhere((_, e) => e.groupId == groupId);
   }

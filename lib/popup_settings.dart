@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-// 普通弹窗可以在设置里关掉；重要弹窗始终显示。
+// 普通弹窗可以在设置里关闭；重要弹窗始终显示
 class PopupSettings extends ChangeNotifier {
   static const _normalKey = 'popup_normal_v2';
 

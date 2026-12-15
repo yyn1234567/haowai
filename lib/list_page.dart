@@ -24,6 +24,7 @@ import 'image_store.dart';
 import 'model.dart';
 import 'native.dart';
 import 'popup_flow.dart';
+import 'popup_inbox.dart';
 import 'preview_page.dart';
 import 'profile_page.dart';
 import 'reminder.dart';
@@ -57,7 +58,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   int _serverOffset = 0;
 
   // 本机版本号
-  String _version = '2.0.3';
+  String _version = '2.0.4';
   String? _skippedVersion;
   bool _checkingUpdate = false;
   bool _booted = false;
@@ -68,7 +69,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   final ScrollController _scrollController = ScrollController();
 
-  // 0 = 我的，1 = 云端（登录后才有）
+  // 0 = 我的，1 = 云端
   int _tab = 0;
 
   final ValueNotifier<AppStatus> _status = ValueNotifier(AppStatus.idle);
@@ -90,12 +91,11 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   DateTime _nextSyncAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _creating = false;
 
-  // 第一次打开 App 的标题引导（2.0.1 起从登录后移到第一次启动）
-  // 截图调样式时可加 --dart-define=FORCE_GUIDE=true 强制每次都显示
+  // 第一次打开 App 的标题引导
   bool _guide =
       !accountStore.guideSeen || const bool.fromEnvironment('FORCE_GUIDE');
 
-  // 引导箭头的落点要用真实布局位置：标题和 AppBar 各挂一个 key
+  // 标题和 AppBar 各挂一个 key
   final GlobalKey _titleKey = GlobalKey();
   bool _guideMeasured = false;
 
@@ -142,7 +142,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   void _onStoreChanged() {
     if (!mounted) return;
     _refreshItems();
-    // 只读（数据文件异常）时不要按空列表清掉已完成/提醒，否则会二次丢状态。
+    // 只读（数据文件异常）时不要按空列表清掉已完成/提醒，否则会二次丢状态
     if (!boardStore.readOnly) {
       _pruneCompleted();
       reminderStore.prune(boardStore.ids);
@@ -162,7 +162,12 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     setState(() {});
     if (syncEngine.syncing) return;
     if (syncEngine.error != null) {
-      _setStatus(AppStatus.failed, autoClear: false);
+      _setStatus(
+        isConnectionFailure(syncEngine.error)
+            ? AppStatus.offline
+            : AppStatus.failed,
+        autoClear: false,
+      );
       return;
     }
     if (_status.value == AppStatus.connecting ||
@@ -171,7 +176,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     }
   }
 
-  // 日历同步防抖：批量导入、连续编辑时合并成一次原生调用。
+  // 日历同步防抖：批量导入、连续编辑时合并成一次原生调用
   void _scheduleCalendarSync() {
     if (!boardStore.loaded) return;
     _calendarDebounce?.cancel();
@@ -186,7 +191,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       _calendarDirty = true;
       return;
     }
-    // 本地库是完整快照；空列表 + 有提醒时仍保护一下，避免异常数据清空日历。
+    // 本地库是完整快照；空列表 + 有提醒时仍保护一下，避免异常数据清空日历
     if (_items.isEmpty && reminderStore.hasReminders) return;
     _calendarSyncing = true;
     try {
@@ -210,7 +215,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   void _showCalendarError(CalendarSyncResult result) {
     if (!mounted) return;
-    // 只有“开过又被关掉”才提示；从没开过的不打扰。
+    // 只有“开过又被关掉”才提示
     if (result.code == -1 && !reminderStore.calendarEverGranted) return;
     final messenger = ScaffoldMessenger.of(context)..hideCurrentSnackBar();
     if (result.code == -1) {
@@ -239,7 +244,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     await Native.openCalendarSettings();
   }
 
-  // 启动时检查日历权限：被关掉过才提示，按钮直接去系统设置，不再重新弹权限框。
+  // 启动时检查日历权限：被关掉过才提示，按钮前往系统设置
   Future<void> _checkCalendarPermission(bool granted) async {
     if (granted) {
       await reminderStore.markCalendarGranted();
@@ -254,7 +259,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('日历权限已关闭'),
-          content: const Text('公告提醒需要日历权限。去系统设置里打开后，提醒才会继续同步。'),
+          content: const Text('公告提醒需要日历权限，请前往设置开启'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -262,7 +267,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('前往开启'),
+              child: const Text('前往'),
             ),
           ],
         ),
@@ -282,7 +287,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     }
   }
 
-  // 只回收没有被任何未删除公告引用的本地图片；24 小时保护编辑中的图。
+  // 只回收没有被任何未删除公告引用的本地图片；24 小时保护编辑中的图
   void _scheduleImageSweep() {
     _sweepTimer?.cancel();
     _sweepTimer = Timer(const Duration(seconds: 3), () {
@@ -406,7 +411,8 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     }
     // 老账号升级后补绑当前手机
     unawaited(_bindDevice());
-    // 第一次同步显示「同步中」，避免用户不知道数据在更新。
+    unawaited(popupInbox.load(force: true));
+    // 第一次同步显示「同步中」
     final hadCachedGroups = groupStore.loaded;
     final cachedVisible = groupStore.visibleIds.toSet();
     await _sync();
@@ -437,7 +443,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     }
   }
 
-  // 前台每 4 分钟同步一次；失败按 1/2/4/8/15 分钟退避，退到后台暂停。
+  // 前台每 4 分钟同步一次；失败按 1/2/4/8/15 分钟退避，退到后台暂停
   void _startSyncTimer() {
     _syncTimer?.cancel();
     _syncTimer = Timer.periodic(const Duration(minutes: 1), (_) {
@@ -500,7 +506,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   // ---------- 同步 ----------
 
-  // 后台定时同步用 silent：只在失败时亮状态条，成功就安静地收尾。
+  // 后台定时同步用 silent：只在失败时亮状态条，成功就安静地收尾
   Future<void> _sync({bool silent = false}) async {
     if (!mounted) return;
     if (!accountStore.online) {
@@ -511,6 +517,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       _failStreak = 0;
       _nextSyncAt = DateTime.now();
     }
+    final was = _status.value;
     if (!silent) _setStatus(AppStatus.connecting, autoClear: false);
     await syncEngine.sync();
     if (!mounted) return;
@@ -525,6 +532,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     }
     _scheduleCalendarSync();
     unawaited(popupReads.flush(_api, boardStore.deviceId));
+    unawaited(popupInbox.load(force: true));
     setState(() {});
     if (syncEngine.error != null) {
       _failStreak++;
@@ -532,19 +540,28 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       _nextSyncAt = DateTime.now().add(
         Duration(minutes: minutes > 4 ? 4 : minutes),
       );
-      _setStatus(AppStatus.failed, autoClear: false);
+      _setStatus(
+        isConnectionFailure(syncEngine.error)
+            ? AppStatus.offline
+            : AppStatus.failed,
+        autoClear: false,
+      );
       return;
     }
     _failStreak = 0;
     _nextSyncAt = DateTime.now().add(const Duration(minutes: 4));
     if (silent) {
-      if (_status.value == AppStatus.connecting) _setStatus(AppStatus.idle);
+      if (was == AppStatus.connecting ||
+          was == AppStatus.offline ||
+          was == AppStatus.failed) {
+        _setStatus(AppStatus.synced);
+      }
       return;
     }
     _setStatus(AppStatus.synced);
   }
 
-  // 失败状态可点开看原因并重试，不自动消失。
+  // 失败状态可点开看原因并重试，不自动消失
   Future<void> _showSyncError() async {
     final reason = syncEngine.error ?? '连接失败';
     final action = await showAppChoiceDialog<String>(
@@ -562,7 +579,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   Future<void> _checkUpdate({bool manual = false}) async {
     if (_checkingUpdate || !_booted) return;
     if (!accountStore.online) {
-      if (manual) _snack('离线模式不能检查更新');
+      if (manual) _snack('当前是离线状态');
       return;
     }
     _checkingUpdate = true;
@@ -643,7 +660,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       return;
     }
     final current = syncEngine.syncGroupsOf(id);
-    // 只看这台设备当前认识的群：换设备/群列表没刷新时，别把看不见的绑定一起删掉
+    // 只看这台设备当前认识的群：换设备/群列表没刷新时，不把看不见的绑定一起删掉
     final valid = {for (final g in groups) g.id};
     final visibleCurrent = current.where(valid.contains).toSet();
     final uploaded = visibleCurrent.isNotEmpty;
@@ -680,7 +697,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     try {
       await _api.bindDevice(device);
     } on ApiException catch (e) {
-      if (mounted) _snack(e.message);
+      if (mounted && !isConnectionFailure(e.message)) _snack(e.message);
     } catch (_) {}
   }
 
@@ -750,7 +767,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     await syncEngine.adopt(item.id);
   }
 
-  // 云端公告在线编辑：所有人都有权限，直接改服务端那一条
+  // 云端公告在线编辑
   Future<void> _editCloudItem(CloudItem item) async {
     final block = item.block;
     if (block == null) {
@@ -815,13 +832,13 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       case CloudTag.conflict:
         actions.add(
           PreviewAction(
-            label: '分开',
+            label: '存为两份',
             onPressed: () => syncEngine.splitApart(item.id),
           ),
         );
         actions.add(
           PreviewAction(
-            label: '用云端',
+            label: '使用云端',
             onPressed: () => syncEngine.useCloud(item.id),
           ),
         );
@@ -911,7 +928,9 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
             bottom: online
                 ? _HomeTabs(
                     tab: tab,
-                    cloudCount: cloudItems.length,
+                    cloudCount: cloudItems
+                        .where((e) => !hiddenStore.contains(e.id))
+                        .length,
                     onChanged: (i) => setState(() => _tab = i),
                   )
                 : null,
@@ -952,7 +971,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
                   ),
                 )
               : Padding(
-                  // 和“添加公告”同尺寸，但用低对比度的背景色，不抢主操作
+                  // 使用低对比度的背景色
                   padding: const EdgeInsets.only(right: 6, bottom: 8),
                   child: FloatingActionButton(
                     onPressed: () {
@@ -978,7 +997,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     );
   }
 
-  // 第一次打开 App 的标题引导：正文虚化，蓝色曲虚线指到标题；点标题以外随手关掉。
+  // 第一次打开 App 的标题引导
   Widget _buildGuide(BuildContext context) {
     final colors = AppColors.of(context);
     final media = MediaQuery.of(context);
@@ -991,13 +1010,11 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
             60,
             kToolbarHeight - 28,
           );
-    // 提示文字放在标题右下方，虚线从文字左侧绕上去勾住标题
     final labelLeft = math.min(
       media.size.width - 150,
       math.max(titleRect.right + 84, media.size.width * 0.3),
     );
     final labelTop = titleRect.bottom + 42;
-    // 标题以下（含切换栏）都虚化，标题本身保持清晰
     final blurTop = titleRect.bottom + 10;
     final start = Offset(labelLeft - 10, labelTop + 9);
     final end = Offset(titleRect.right + 4, titleRect.bottom - 4);
@@ -1009,7 +1026,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     return Positioned.fill(
       child: Stack(
         children: [
-          // 只虚化标题以下的正文，标题本身保持清晰
           Positioned(
             left: 0,
             right: 0,
@@ -1028,7 +1044,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
               ),
             ),
           ),
-          // 标题以外的顶部区域（状态徽标等）也算“其他地方”
           Positioned(
             left: 0,
             right: 0,
@@ -1149,7 +1164,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   }
 }
 
-// 顶部“我的 / 云端”切换；云端还有几条没处理时在右侧显示数字
+// 顶部“我的 / 云端”切换；云端还有公告没处理时在右侧显示数字
 class _HomeTabs extends StatelessWidget implements PreferredSizeWidget {
   const _HomeTabs({
     required this.tab,
@@ -1736,7 +1751,7 @@ class _BodyPreview extends StatelessWidget {
   }
 }
 
-// 引导用的曲虚线：从提示文字左侧弯到标题右侧，末端箭头指向标题
+// 引导用的曲虚线
 class _GuideArrowPainter extends CustomPainter {
   const _GuideArrowPainter({
     required this.start,
@@ -1750,7 +1765,6 @@ class _GuideArrowPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // 先横着离开文字，再弯上去勾住标题；Control 点让线尾从下方贴近标题
     final control = Offset(start.dx - 46, start.dy + 14);
     final path = Path()
       ..moveTo(start.dx, start.dy)

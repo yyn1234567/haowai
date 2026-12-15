@@ -4,11 +4,14 @@ import 'package:flutter/material.dart';
 
 import 'account.dart';
 import 'api.dart';
+import 'board_store.dart';
 import 'groups.dart';
+import 'popup_flow.dart';
+import 'popup_inbox.dart';
 import 'theme.dart';
 import 'ui.dart';
 
-// 消息中心：群邀请、邀请结果通知和旧的入群申请都统一放在这里
+// 消息中心：重要弹窗、群邀请、邀请结果通知和旧的入群申请都统一放在这里
 class ApplicationsPage extends StatefulWidget {
   const ApplicationsPage({super.key});
 
@@ -18,17 +21,20 @@ class ApplicationsPage extends StatefulWidget {
 
 class _ApplicationsPageState extends State<ApplicationsPage> {
   bool _busy = false;
+  bool _clearing = false;
 
   @override
   void initState() {
     super.initState();
     groupStore.addListener(_refresh);
+    popupInbox.addListener(_refresh);
     if (accountStore.online) unawaited(_reload());
   }
 
   @override
   void dispose() {
     groupStore.removeListener(_refresh);
+    popupInbox.removeListener(_refresh);
     super.dispose();
   }
 
@@ -38,7 +44,10 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
 
   Future<void> _reload() async {
     try {
-      await groupStore.load(force: true);
+      await Future.wait([
+        groupStore.load(force: true),
+        popupInbox.load(force: true),
+      ]);
       await groupStore.markMessagesRead();
     } catch (_) {}
   }
@@ -58,6 +67,26 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
     }
   }
 
+  Future<void> _openPopup(PopupItem item) async {
+    await showPopupDialog(context, item);
+    if (!mounted) return;
+    await recordPopupRead(item, api: appApi, device: boardStore.deviceId);
+  }
+
+  Future<void> _clearMessages() async {
+    if (_clearing) return;
+    setState(() => _clearing = true);
+    try {
+      await groupStore.clearMessages();
+    } on ApiException catch (e) {
+      _snack(e.message);
+    } catch (e) {
+      _snack('$e');
+    } finally {
+      if (mounted) setState(() => _clearing = false);
+    }
+  }
+
   void _snack(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -69,6 +98,33 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final rows = <Widget>[
+      for (final p in popupInbox.items)
+        ListTile(
+          title: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(top: 2),
+                child: ImportantBadge(),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  p.body,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15,
+                    height: 1.4,
+                    fontWeight: p.read ? FontWeight.w400 : FontWeight.w600,
+                    color: colors.title,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          onTap: () => _openPopup(p),
+        ),
       for (final invite in groupStore.invites)
         ListTile(
           title: Text('${invite.inviter}邀请你加入群组${invite.groupName}'),
@@ -149,7 +205,23 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
         ),
     ];
     return Scaffold(
-      appBar: AppBar(title: const Text('消息')),
+      appBar: AppBar(
+        title: const Text('消息'),
+        actions: [
+          IconButton(
+            tooltip: '清除消息',
+            onPressed: _clearing ? null : _clearMessages,
+            icon: _clearing
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.clear_all_rounded, size: 22),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
       body: RefreshIndicator(
         onRefresh: _reload,
         child: rows.isEmpty

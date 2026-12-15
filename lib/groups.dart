@@ -344,8 +344,17 @@ class InviteCandidate {
   );
 }
 
-// 群组状态。服务端是事实源，本地只留一份缓存给启动和断网时显示。
+// 群组状态。服务端是事实源，本地只留一份缓存给启动和断网时显示
 class GroupStore extends ChangeNotifier {
+  GroupStore([this._api]);
+
+  Api? _api;
+
+  @visibleForTesting
+  set apiForTest(Api? api) => _api = api;
+
+  Api get _client => _api ?? appApi;
+
   static const _cacheKey = 'groups_cache_v2';
   static const _watchKey = 'groups_pending_watch_v1';
 
@@ -357,6 +366,7 @@ class GroupStore extends ChangeNotifier {
   List<MemberMessage> _messages = const [];
   int _groupLimit = 1;
   int _ownedGroups = 0;
+  bool _publicBlocked = false;
   bool _loaded = false;
   bool _loading = false;
   Future<void>? _loadingFuture;
@@ -375,6 +385,7 @@ class GroupStore extends ChangeNotifier {
   List<MemberMessage> get messages => _messages;
   int get groupLimit => _groupLimit;
   int get ownedGroups => _ownedGroups;
+  bool get publicBlocked => _publicBlocked;
   bool get loaded => _loaded;
   bool get loading => _loading;
   String? get error => _error;
@@ -443,7 +454,7 @@ class GroupStore extends ChangeNotifier {
     _error = null;
     notifyListeners();
     try {
-      final raw = await appApi.groups();
+      final raw = await _client.groups();
       applyRaw(raw);
       await _saveCache();
     } on ApiException catch (e) {
@@ -495,6 +506,7 @@ class GroupStore extends ChangeNotifier {
     _ownedGroups =
         (raw['owned_groups'] as num?)?.toInt() ??
         _groups.where((g) => g.isOwner).length;
+    _publicBlocked = (raw['public_blocked'] as bool?) ?? false;
 
     // 上次申请中的群这次变成了已加入：记下来在首页提示
     for (final g in _groups) {
@@ -539,7 +551,7 @@ class GroupStore extends ChangeNotifier {
   void _removeWatch(String id) => _pendingWatch.remove(id);
 
   Future<void> create(String name) async {
-    await appApi.createGroup(name);
+    await _client.createGroup(name);
     await load(force: true);
   }
 
@@ -547,7 +559,7 @@ class GroupStore extends ChangeNotifier {
     String groupId,
     String name,
   ) async {
-    final raw = await appApi.lookupInviteMembers(groupId, name);
+    final raw = await _client.lookupInviteMembers(groupId, name);
     final items = (raw['items'] as List?) ?? const [];
     return items
         .whereType<Map>()
@@ -560,7 +572,7 @@ class GroupStore extends ChangeNotifier {
     List<String> add = const [],
     List<String> cancel = const [],
   }) async {
-    await appApi.updateGroupInvites(groupId, add: add, cancel: cancel);
+    await _client.updateGroupInvites(groupId, add: add, cancel: cancel);
     await load(force: true);
   }
 
@@ -568,7 +580,7 @@ class GroupStore extends ChangeNotifier {
     String groupId,
     List<String> names,
   ) async {
-    final raw = await appApi.updateGroupInvites(groupId, names: names);
+    final raw = await _client.updateGroupInvites(groupId, names: names);
     final items = (raw['results'] as List?) ?? const [];
     unawaited(load(force: true));
     return items
@@ -578,17 +590,17 @@ class GroupStore extends ChangeNotifier {
   }
 
   Future<void> cancelInvite(String groupId, String memberId) async {
-    await appApi.updateGroupInvites(groupId, cancel: [memberId]);
+    await _client.updateGroupInvites(groupId, cancel: [memberId]);
     unawaited(load(force: true));
   }
 
   Future<void> respondInvite(String groupId, {required bool accept}) async {
-    await appApi.respondInvite(groupId, accept: accept);
+    await _client.respondInvite(groupId, accept: accept);
     await load(force: true);
   }
 
   Future<void> removeMember(String groupId, String memberId) async {
-    await appApi.removeGroupMember(groupId, memberId);
+    await _client.removeGroupMember(groupId, memberId);
     await load(force: true);
   }
 
@@ -599,23 +611,30 @@ class GroupStore extends ChangeNotifier {
         .toList(growable: false);
     notifyListeners();
     try {
-      await appApi.markMessagesRead();
+      await _client.markMessagesRead();
       await _saveCache();
     } catch (_) {}
   }
 
+  Future<void> clearMessages() async {
+    await _client.clearMessages();
+    _messages = const [];
+    await _saveCache();
+    notifyListeners();
+  }
+
   Future<void> requestJoin(String id, {String code = ''}) async {
-    await appApi.requestGroup(id, code: code);
+    await _client.requestGroup(id, code: code);
     await load(force: true);
   }
 
   Future<void> approve(JoinRequestItem item) async {
-    await appApi.approveGroup(item.groupId, item.memberId);
+    await _client.approveGroup(item.groupId, item.memberId);
     await load(force: true);
   }
 
   Future<void> reject(JoinRequestItem item) async {
-    await appApi.rejectGroup(item.groupId, item.memberId);
+    await _client.rejectGroup(item.groupId, item.memberId);
     await load(force: true);
   }
 
@@ -647,7 +666,7 @@ class GroupStore extends ChangeNotifier {
       notifyListeners();
     }
     try {
-      await appApi.setGroupVisible(id, visible);
+      await _client.setGroupVisible(id, visible);
       await _saveCache();
     } catch (e) {
       if (i >= 0) await load(force: true);
@@ -656,12 +675,12 @@ class GroupStore extends ChangeNotifier {
   }
 
   Future<void> leave(String id) async {
-    await appApi.leaveGroup(id);
+    await _client.leaveGroup(id);
     await load(force: true);
   }
 
   Future<void> dissolve(String id) async {
-    await appApi.dissolveGroup(id);
+    await _client.dissolveGroup(id);
     await load(force: true);
   }
 
@@ -682,6 +701,7 @@ class GroupStore extends ChangeNotifier {
     _messages = const [];
     _groupLimit = 1;
     _ownedGroups = 0;
+    _publicBlocked = false;
   }
 
   Future<void> _loadCache() async {
@@ -709,6 +729,7 @@ class GroupStore extends ChangeNotifier {
           'messages': _messages.map((e) => e.toJson()).toList(),
           'group_limit': _groupLimit,
           'owned_groups': _ownedGroups,
+          'public_blocked': _publicBlocked,
         }),
       );
     } catch (_) {}

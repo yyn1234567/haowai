@@ -9,7 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'api.dart';
 import 'theme.dart';
 
-// 公告图片的本地库：
+// 公告图片的本地库
 class ImageStore {
   ImageStore._();
 

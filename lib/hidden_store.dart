@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-// 云端公告的隐藏只记在本机：不上传，换设备不带走。
+// 云端公告的隐藏只记在本机：不上传，换设备不带走
 class HiddenStore extends ChangeNotifier {
   static const _key = 'hidden_cloud_v2';
 

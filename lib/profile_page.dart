@@ -5,11 +5,12 @@ import 'api.dart';
 import 'applications_page.dart';
 import 'group_detail_page.dart';
 import 'groups.dart';
+import 'popup_inbox.dart';
 import 'settings_page.dart';
 import 'theme.dart';
 import 'ui.dart';
 
-// 登录后的个人中心：昵称、我的群组、公共群组、设置；申请统一在右上角信封。
+// 登录后的个人中心
 class ProfilePage extends StatefulWidget {
   const ProfilePage({
     super.key,
@@ -34,13 +35,18 @@ class _ProfilePageState extends State<ProfilePage> {
     super.initState();
     groupStore.addListener(_refresh);
     accountStore.addListener(_refresh);
-    if (accountStore.online) groupStore.load(force: true);
+    popupInbox.addListener(_refresh);
+    if (accountStore.online) {
+      groupStore.load(force: true);
+      popupInbox.load();
+    }
   }
 
   @override
   void dispose() {
     groupStore.removeListener(_refresh);
     accountStore.removeListener(_refresh);
+    popupInbox.removeListener(_refresh);
     super.dispose();
   }
 
@@ -164,7 +170,7 @@ class _ProfilePageState extends State<ProfilePage> {
     final groups = groupStore.groups;
     final publicGroup = groups.where((g) => g.isPublic).firstOrNull;
     final privateGroups = groups.where((g) => !g.isPublic).toList();
-    final incoming = groupStore.messageCount;
+    final incoming = groupStore.messageCount + popupInbox.unreadCount;
     return Scaffold(
       appBar: AppBar(
         actions: [
@@ -211,7 +217,7 @@ class _ProfilePageState extends State<ProfilePage> {
       body: ListView(
         padding: const EdgeInsets.only(bottom: 32),
         children: [
-          // 昵称：整行都能点，点了改
+          // 昵称：点击来修改
           InkWell(
             onTap: _rename,
             child: Padding(
