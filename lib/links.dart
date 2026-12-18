@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'native.dart';
+import 'wechat_link.dart';
 
 // 把用户填的链接整理成能直接打开的 http/https 地址
 String? normalizeUrl(String raw) {
@@ -20,11 +21,26 @@ String? normalizeUrl(String raw) {
   return withScheme;
 }
 
-// 调系统浏览器打开链接；没有可用应用时提示
+// 公众号文章先直接进微信，其它链接或跳转失败时走系统浏览器
+bool _opening = false;
+
 Future<void> openLink(BuildContext context, String url) async {
-  final ok = await Native.openUrl(url);
-  if (ok || !context.mounted) return;
-  ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(const SnackBar(content: Text('没有可以打开链接的应用')));
+  if (_opening) return;
+  _opening = true;
+  try {
+    if (isWechatArticleUrl(url)) {
+      final deepLink = await wechatArticleDeepLink(url);
+      if (deepLink != null &&
+          await Native.openUrl(deepLink, androidPackage: 'com.tencent.mm')) {
+        return;
+      }
+    }
+    final ok = await Native.openUrl(url);
+    if (ok || !context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text('没有可以打开链接的应用')));
+  } finally {
+    _opening = false;
+  }
 }

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +8,8 @@ import 'package:haowai/model.dart';
 import 'package:haowai/preview_page.dart';
 import 'package:haowai/reminder.dart';
 import 'package:haowai/theme.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Block _block({
@@ -148,6 +152,83 @@ void main() {
             (c.arguments as Map)['url'] == 'https://a.com/x',
       ),
       isTrue,
+    );
+  });
+
+  testWidgets('公众号文章直接调微信深链，不再走浏览器', (tester) async {
+    const channel = MethodChannel('haowai/native');
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          return call.method == 'openUrl' ? true : null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null),
+    );
+    final client = MockClient(
+      (_) async => http.Response(
+        jsonEncode({
+          'base_resp': {'ret': 0},
+          'url': 'weixin://dl/business/?ticket=t1',
+        }),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      ),
+    );
+
+    await http.runWithClient(() async {
+      await _pump(
+        tester,
+        _block(linkText: '公众号文章', linkUrl: 'https://mp.weixin.qq.com/s/abc'),
+      );
+      await tester.tap(find.textContaining('公众号文章', findRichText: true));
+      await tester.pumpAndSettle();
+    }, () => client);
+
+    expect(
+      calls
+          .where((c) => c.method == 'openUrl')
+          .map((c) => Map<String, dynamic>.from(c.arguments as Map))
+          .toList(),
+      [
+        {'url': 'weixin://dl/business/?ticket=t1', 'package': 'com.tencent.mm'},
+      ],
+    );
+  });
+
+  testWidgets('公众号文章换票失败时回退浏览器', (tester) async {
+    const channel = MethodChannel('haowai/native');
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          return call.method == 'openUrl' ? true : null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null),
+    );
+    final client = MockClient(
+      (_) async => http.Response('{"base_resp":{"ret":-2}}', 200),
+    );
+
+    await http.runWithClient(() async {
+      await _pump(
+        tester,
+        _block(linkText: '公众号文章', linkUrl: 'https://mp.weixin.qq.com/s/abc'),
+      );
+      await tester.tap(find.textContaining('公众号文章', findRichText: true));
+      await tester.pumpAndSettle();
+    }, () => client);
+
+    expect(
+      calls
+          .where((c) => c.method == 'openUrl')
+          .map((c) => (c.arguments as Map)['url'])
+          .toList(),
+      ['https://mp.weixin.qq.com/s/abc'],
     );
   });
 

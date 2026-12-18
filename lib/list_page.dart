@@ -58,7 +58,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   int _serverOffset = 0;
 
   // 本机版本号
-  String _version = '2.0.5';
+  String _version = '2.1.0';
   String? _skippedVersion;
   bool _checkingUpdate = false;
   bool _booted = false;

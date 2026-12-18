@@ -7,6 +7,7 @@ class ChangelogEntry {
 }
 
 const appChangelog = <ChangelogEntry>[
+  ChangelogEntry('2.0.5', '修复潜在的同步问题，优化同步逻辑\n优化传输性能\n清理残留代码'),
   ChangelogEntry(
     '2.0.4',
     '补充云端公告的被修改状态和显示方式\n添加消息中心的清除键\n对重要公告进行了区分，并额外放入了消息中心\n恢复误被移除的修改端口入口\n修复云端公告有概率需要删除两次的bug\n修复用户有概率无法接收之前的群聊邀请的bug\n修复所创建日程的结束时间与实际不一致的bug\n修复断网进后联网无法再成功同步的bug\n修复云端页顶部公告会记入隐藏页的公告数量的bug',

@@ -55,7 +55,8 @@ class MainActivity : FlutterActivity() {
                     "openInstallSettings" -> result.success(openInstallSettings())
                     "openUrl" -> {
                         val url = call.argument<String>("url")
-                        result.success(url != null && openUrl(url))
+                        val packageName = call.argument<String>("package")
+                        result.success(url != null && openUrl(url, packageName))
                     }
                     "pickImage" -> pickImage(result)
                     "exportText" -> {
@@ -239,10 +240,11 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun openUrl(url: String): Boolean {
+    private fun openUrl(url: String, packageName: String? = null): Boolean {
         return try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (!packageName.isNullOrEmpty()) intent.setPackage(packageName)
             startActivity(intent)
             true
         } catch (e: Exception) {

@@ -30,9 +30,12 @@ class Native {
     } catch (_) {}
   }
 
-  static Future<bool> openUrl(String url) async {
+  static Future<bool> openUrl(String url, {String? androidPackage}) async {
     try {
-      final r = await _ch.invokeMethod<bool>('openUrl', {'url': url});
+      final r = await _ch.invokeMethod<bool>('openUrl', {
+        'url': url,
+        if (androidPackage != null) 'package': androidPackage,
+      });
       return r ?? false;
     } catch (_) {
       return false;
