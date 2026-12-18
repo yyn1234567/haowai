@@ -355,6 +355,9 @@ class _SettingsPageState extends State<SettingsPage>
       ]);
       done = created.length;
       if (mounted) _snack('已导入 $done 条公告');
+    } on BoardStoreException catch (e) {
+      done = blocks.length;
+      if (mounted) _snack('已导入 $done 条，本机保存失败：${e.message}');
     } catch (e) {
       if (mounted) _snack('已导入 $done 条，失败：$e');
     } finally {

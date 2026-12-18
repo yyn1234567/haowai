@@ -230,4 +230,45 @@ void main() {
       ),
     );
   });
+
+  test('导出再导入：正文里像时间/出处/链接/图片标记的行原样保留', () {
+    final b = _block(
+      title: '有歧义正文',
+      body:
+          '普通正文\n'
+          '集合时间 2026-12-02 08:30\n'
+          '截止时间 2026-12-02 08:30 - 2026-12-02 09:30\n'
+          '出处 609\n'
+          '参考资料 https://example.com/a\n'
+          '链接 说明 https://a.com/x\n'
+          '[图片]',
+    );
+    final text = buildExportText([b]);
+    final imported = parseExportText(text).single;
+    expect(imported.title, '有歧义正文');
+    expect(imported.body, b.body);
+    expect(imported.source, '');
+    expect(imported.links, isEmpty);
+    expect(imported.times.length, 1);
+    expect(imported.times.first.start, b.times.first.start);
+    expect(imported.times.first.end, 0);
+    expect(imported.timeNote, '');
+  });
+
+  test('导出再导入：正文以反斜杠开头的行不被吞掉', () {
+    final b = _block(body: r'普通\n\不是转义\n\\两个');
+    final imported = parseExportText(buildExportText([b])).single;
+    expect(imported.body, b.body);
+  });
+
+  test('导出再导入：带歧义正文的多条公告仍然分开', () {
+    final first = _block(title: '第一条', body: '说明\n集合时间 2026-12-02 08:30');
+    final second = _block(title: '第二条', body: '正文');
+    final blocks = parseExportText(buildExportText([first, second]));
+    expect(blocks.length, 2);
+    expect(blocks.first.title, '第一条');
+    expect(blocks.first.body, '说明\n集合时间 2026-12-02 08:30');
+    expect(blocks.last.title, '第二条');
+    expect(blocks.last.body, '正文');
+  });
 }

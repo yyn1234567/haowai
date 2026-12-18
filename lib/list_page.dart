@@ -56,9 +56,10 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   // 服务器时间 - 本机时间，用来修正手机时钟
   int _serverOffset = 0;
+  int _lastServerNow = 0;
 
   // 本机版本号
-  String _version = '2.1.0';
+  String _version = '2.1.1';
   String? _skippedVersion;
   bool _checkingUpdate = false;
   bool _booted = false;
@@ -155,7 +156,8 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   void _onEngineChanged() {
     if (!mounted) return;
-    if (syncEngine.serverNow > 0) {
+    if (syncEngine.serverNow > 0 && syncEngine.serverNow != _lastServerNow) {
+      _lastServerNow = syncEngine.serverNow;
       final localNow = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       _serverOffset = syncEngine.serverNow - localNow;
     }
@@ -206,7 +208,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       }
     } finally {
       _calendarSyncing = false;
-      if (_calendarDirty) {
+      if (mounted && _calendarDirty) {
         _calendarDirty = false;
         _scheduleCalendarSync();
       }
@@ -514,10 +516,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
         await syncEngine.sync();
         if (!mounted) return;
       }
-    }
-    if (syncEngine.serverNow > 0) {
-      final localNow = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      _serverOffset = syncEngine.serverNow - localNow;
     }
     _refreshItems();
     if (!boardStore.readOnly) {

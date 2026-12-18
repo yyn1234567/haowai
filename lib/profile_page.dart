@@ -362,10 +362,3 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 }
-
-extension _FirstOrNull<T> on Iterable<T> {
-  T? get firstOrNull {
-    final it = iterator;
-    return it.moveNext() ? it.current : null;
-  }
-}

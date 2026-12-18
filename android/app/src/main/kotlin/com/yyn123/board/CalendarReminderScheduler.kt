@@ -107,8 +107,12 @@ object CalendarReminderScheduler {
 
             if (eventId != null) {
                 map[item.key] = eventId
-                if (setReminders(context, eventId, leads)) scheduled++
-                fingerprints[item.key] = fp
+                if (setReminders(context, eventId, leads)) {
+                    scheduled++
+                    fingerprints[item.key] = fp
+                } else {
+                    fingerprints.remove(item.key)
+                }
             }
         }
 
@@ -345,11 +349,11 @@ object CalendarReminderScheduler {
     }
 
     private fun cleanupWithoutSchedule(context: Context) {
-        val calendarId = findCalendarByName(context) ?: return
+        val calendarId = findCalendarByName(context) ?: findWritableCalendar(context)
         val map = loadMap(context)
         for (id in map.values) deleteEvent(context, id)
         saveMap(context, emptyMap())
-        cleanupOrphans(context, calendarId, emptySet())
+        if (calendarId != null) cleanupOrphans(context, calendarId, emptySet())
     }
 
     // APP 数据被清掉后 map 会丢，这里按包名把本日历里残留的旧事件删掉。

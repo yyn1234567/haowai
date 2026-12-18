@@ -9,6 +9,7 @@ import 'time_display.dart';
 const imageMarker = '[图片]';
 const _sourcePrefix = '出处 ';
 const _timeFmt = 'yyyy-MM-dd HH:mm';
+const _escape = '\\';
 
 // 最后一行是“时间说明 + 时间”；说明可以为空
 final _timeLineRe = RegExp(
@@ -25,7 +26,11 @@ String buildExportText(List<Block> blocks) {
 
 String _buildBlock(Block b) {
   final lines = <String>[b.title];
-  if (b.body.isNotEmpty) lines.addAll(b.body.split('\n'));
+  if (b.body.isNotEmpty) {
+    for (final line in b.body.split('\n')) {
+      lines.add(_needsEscape(line) ? '$_escape$line' : line);
+    }
+  }
   if (b.source.isNotEmpty) lines.add('$_sourcePrefix${b.source}');
   for (final link in b.links) {
     // 说明为空时保留默认值「相关链接」
@@ -37,6 +42,22 @@ String _buildBlock(Block b) {
     lines.add('${t.label} ${formatExportTimeOf(t)}');
   }
   return lines.join('\n');
+}
+
+// 正文里有长得像元信息/时间/分隔格式的行：导出时加一个反斜杠，导入时原样还原。
+bool _needsEscape(String line) {
+  final t = line.trim();
+  return t.startsWith(_escape) ||
+      t == imageMarker ||
+      _timeLineRe.hasMatch(t) ||
+      _sourceRe.hasMatch(t) ||
+      _linkRe.hasMatch(t) ||
+      _urlLineRe.hasMatch(t);
+}
+
+bool _isTimeLine(String line) {
+  final t = line.trim();
+  return !t.startsWith(_escape) && _timeLineRe.hasMatch(t);
 }
 
 class ImportedBlock {
@@ -64,7 +85,7 @@ List<ImportedBlock> parseExportText(String raw) {
 
   for (final line in text.split('\n')) {
     if (line.trim().isEmpty) {
-      if (buf.isNotEmpty && _timeLineRe.hasMatch(buf.last.trim())) {
+      if (buf.isNotEmpty && _isTimeLine(buf.last)) {
         out.add(_parseBlock(buf));
         buf = [];
       } else if (buf.isNotEmpty) {
@@ -93,7 +114,7 @@ ImportedBlock _parseBlock(List<String> lines) {
   // 从下往上收集连续的时间行；有多个时间时它们都排在最后
   final timeLines = <String>[];
   var cursor = lines.length;
-  while (cursor > 1 && _timeLineRe.hasMatch(lines[cursor - 1].trim())) {
+  while (cursor > 1 && _isTimeLine(lines[cursor - 1])) {
     timeLines.insert(0, lines[cursor - 1].trim());
     cursor--;
   }
@@ -142,6 +163,7 @@ ImportedBlock _parseBlock(List<String> lines) {
 
   while (cursor > 1) {
     final line = lines[cursor - 1].trim();
+    if (line.startsWith(_escape)) break;
     if (line == imageMarker) {
       // [图片] 只是标记，TXT 里没有图片数据
       cursor--;
@@ -178,7 +200,11 @@ ImportedBlock _parseBlock(List<String> lines) {
     break;
   }
 
-  final body = lines.sublist(1, cursor).join('\n').trim();
+  final body = lines
+      .sublist(1, cursor)
+      .map((l) => l.startsWith(_escape) ? l.substring(1) : l)
+      .join('\n')
+      .trim();
 
   if (body.runes.length > maxBodyRunes) {
     throw FormatException('“$title”正文超过 $maxBodyRunes 个字');

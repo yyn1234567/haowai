@@ -86,3 +86,10 @@ class ValueText extends StatelessWidget {
     );
   }
 }
+
+extension FirstOrNullX<T> on Iterable<T> {
+  T? get firstOrNull {
+    final it = iterator;
+    return it.moveNext() ? it.current : null;
+  }
+}

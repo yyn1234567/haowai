@@ -305,31 +305,6 @@ class MemberMessage {
   };
 }
 
-// 按真实姓名搜索到的可邀请成员
-class InviteCandidate {
-  const InviteCandidate({
-    required this.id,
-    required this.username,
-    this.inGroup = false,
-    this.invited = false,
-    this.self = false,
-  });
-
-  final String id;
-  final String username;
-  final bool inGroup;
-  final bool invited;
-  final bool self;
-
-  factory InviteCandidate.fromJson(Map<String, dynamic> j) => InviteCandidate(
-    id: (j['id'] as String?) ?? '',
-    username: (j['username'] as String?) ?? '',
-    inGroup: (j['in_group'] as bool?) ?? false,
-    invited: (j['invited'] as bool?) ?? false,
-    self: (j['self'] as bool?) ?? false,
-  );
-}
-
 // 群组状态。服务端是事实源，本地只留一份缓存给启动和断网时显示
 class GroupStore extends ChangeNotifier {
   GroupStore([this._api]);
@@ -354,7 +329,6 @@ class GroupStore extends ChangeNotifier {
   int _ownedGroups = 0;
   bool _publicBlocked = false;
   bool _loaded = false;
-  bool _loading = false;
   Future<void>? _loadingFuture;
   String? _error;
   String? _cacheRaw;
@@ -373,11 +347,8 @@ class GroupStore extends ChangeNotifier {
   List<JoinRequestItem> get incoming => _incoming;
   List<IncomingInvite> get invites => _invites;
   List<MemberMessage> get messages => _messages;
-  int get groupLimit => _groupLimit;
-  int get ownedGroups => _ownedGroups;
   bool get publicBlocked => _publicBlocked;
   bool get loaded => _loaded;
-  bool get loading => _loading;
   String? get error => _error;
   int get revision => _revision;
 
@@ -456,30 +427,33 @@ class GroupStore extends ChangeNotifier {
     final generation = _generation;
     final wasLoaded = _loaded;
     final hadError = _error != null;
-    _loading = true;
     _error = null;
     try {
       final raw = await _client.groups();
       if (generation != _generation) {
-        _loading = false;
         _loaded = true;
         return;
       }
       final changed = applyRaw(raw, notify: false, network: true);
       await _saveCache();
-      _loading = false;
       _loaded = true;
       if (changed || !wasLoaded || hadError) notifyListeners();
     } on ApiException catch (e) {
+      if (generation != _generation) {
+        _loaded = true;
+        return;
+      }
       _error = e.message;
       if (_groups.isEmpty) await _loadCache();
-      _loading = false;
       _loaded = true;
       notifyListeners();
     } catch (e) {
+      if (generation != _generation) {
+        _loaded = true;
+        return;
+      }
       _error = '$e';
       if (_groups.isEmpty) await _loadCache();
-      _loading = false;
       _loaded = true;
       notifyListeners();
     }
@@ -577,27 +551,6 @@ class GroupStore extends ChangeNotifier {
 
   Future<void> create(String name) async {
     await _client.createGroup(name);
-    await load(force: true);
-  }
-
-  Future<List<InviteCandidate>> inviteCandidates(
-    String groupId,
-    String name,
-  ) async {
-    final raw = await _client.lookupInviteMembers(groupId, name);
-    final items = (raw['items'] as List?) ?? const [];
-    return items
-        .whereType<Map>()
-        .map((e) => InviteCandidate.fromJson(Map<String, dynamic>.from(e)))
-        .toList(growable: false);
-  }
-
-  Future<void> invite(
-    String groupId, {
-    List<String> add = const [],
-    List<String> cancel = const [],
-  }) async {
-    await _client.updateGroupInvites(groupId, add: add, cancel: cancel);
     await load(force: true);
   }
 

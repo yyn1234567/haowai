@@ -422,14 +422,21 @@ class _EditPageState extends State<EditPage> {
       }
 
       if (_isNew) {
-        await boardStore.create(
-          title: title,
-          body: body,
-          times: times,
-          images: names,
-          source: source,
-          links: links,
-        );
+        try {
+          await boardStore.create(
+            title: title,
+            body: body,
+            times: times,
+            images: names,
+            source: source,
+            links: links,
+          );
+        } on BoardStoreException {
+          // 公告已经写进内存；落盘失败由首页提示并可重试，不能停在本页重复创建
+          if (!mounted) return;
+          Navigator.of(context).pop(true);
+          return;
+        }
         if (!mounted) return;
         Navigator.of(context).pop(true);
         return;

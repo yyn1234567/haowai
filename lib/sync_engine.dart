@@ -93,6 +93,8 @@ class SyncEngine extends ChangeNotifier {
   Future<void>? _pendingSync;
   String? _cloudItemsKey;
   List<CloudItem>? _cloudItemsCache;
+  String? _noticeKey;
+  Set<String>? _noticeCache;
 
   // 同步和改同步范围不能交叉执行：否则删掉的云端行会被旧绑定重新写回去
   // 公告就“游离”在云端了。所有会改云端绑定的操作都排到这一条链上
@@ -362,6 +364,9 @@ class SyncEngine extends ChangeNotifier {
 
   // 首页公告需要显示黄空圈的本地公告 id
   Set<String> get noticeIds {
+    final key = '${store.revision}|${cloud.revision}|${groupStore.revision}';
+    final cached = _noticeCache;
+    if (cached != null && _noticeKey == key) return cached;
     final ids = <String>{};
     final visible = groupStore.visibleIds.toSet();
     for (final e in store.allEntries) {
@@ -375,7 +380,10 @@ class SyncEngine extends ChangeNotifier {
           store.entryOf(item.announcementId);
       if (local != null) ids.add(local.block.id);
     }
-    return ids;
+    final out = Set<String>.unmodifiable(ids);
+    _noticeCache = out;
+    _noticeKey = key;
+    return out;
   }
 
   // 本机这条现在同步在哪些可见群里
@@ -790,11 +798,9 @@ class SyncEngine extends ChangeNotifier {
         if (g.visible) g.id,
     };
     final targets = groupIds.where(allowed.contains).toSet();
-    final remove = targets.isEmpty
-        ? e.groups.toList(growable: false)
-        : e.groups
-              .where((g) => allowed.contains(g) && !targets.contains(g))
-              .toList(growable: false);
+    final remove = e.groups
+        .where((g) => allowed.contains(g) && !targets.contains(g))
+        .toList(growable: false);
     for (final g in remove) {
       final remoteId = e.syncIds[g];
       if (remoteId == null || remoteId.isEmpty) {

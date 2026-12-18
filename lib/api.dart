@@ -182,6 +182,8 @@ class Api {
   String baseUrl;
   http.Client _client;
   final bool _ownsClient;
+  int _active = 0;
+  bool _resetPending = false;
 
   // 登录后由 AccountStore 写入；离线状态保持 null
   String? memberToken;
@@ -251,16 +253,23 @@ class Api {
     if (kAppKey.trim().isEmpty) {
       throw ApiException('安装包缺少访问密钥，请重新安装');
     }
+    _active++;
     try {
       return await f().timeout(timeout);
     } on TimeoutException {
-      _resetClient();
+      _resetPending = true;
       throw ApiException('连接超时，请检查网络');
     } on ApiException {
       rethrow;
     } catch (_) {
-      _resetClient();
+      _resetPending = true;
       throw ApiException('无法连接服务器');
+    } finally {
+      _active--;
+      if (_active == 0 && _resetPending) {
+        _resetPending = false;
+        _resetClient();
+      }
     }
   }
 
@@ -329,20 +338,6 @@ class Api {
     final r = await _send(
       () => _client.post(
         _u('/api/groups'),
-        headers: _headers(json: true),
-        body: jsonEncode({'name': name}),
-      ),
-    );
-    return _map(r);
-  }
-
-  Future<Map<String, dynamic>> lookupInviteMembers(
-    String groupId,
-    String name,
-  ) async {
-    final r = await _send(
-      () => _client.post(
-        _u('/api/groups/$groupId/invite/lookup'),
         headers: _headers(json: true),
         body: jsonEncode({'name': name}),
       ),
