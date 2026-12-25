@@ -280,6 +280,7 @@ class BoardStore extends ChangeNotifier {
 
   // 数据文件异常时进入只读，避免把可恢复的数据覆盖成空库
   bool get readOnly => _blockWrites;
+  bool get canSweepResources => loaded && !readOnly && saveError == null;
 
   // 内容有改动、且至少有一个云端副本的公告
   List<StoredBlock> get dirtyEntries => _entries.values

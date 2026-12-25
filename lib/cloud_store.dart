@@ -115,6 +115,11 @@ class CloudStore extends ChangeNotifier {
   static const _schema = 3;
 
   final Map<String, CloudEntry> _entries = {};
+  final Map<String, int> _cursors = {};
+  String _epoch = '';
+
+  int verifiedCursor(String groupId, int cursor, String epoch) =>
+      _epoch == epoch && _cursors[groupId] == cursor ? cursor : 0;
   File? _file;
   File? _tmp;
   bool _loaded = false;
@@ -168,18 +173,33 @@ class CloudStore extends ChangeNotifier {
       return;
     }
     _entries.clear();
-    for (final item in (obj['items'] as List?) ?? const []) {
+    final items = obj['items'];
+    if (items is! List) return;
+    for (final item in items) {
       if (item is! Map) continue;
       try {
         final entry = CloudEntry.fromJson(Map<String, dynamic>.from(item));
-        if (entry.id.isEmpty) continue;
+        if (entry.id.isEmpty || (!entry.deleted && entry.block == null))
+          continue;
         _entries[entry.id] = entry;
       } catch (_) {}
     }
+    if (_entries.length != items.length || items.length != obj['count']) return;
+    _epoch = obj['epoch'] as String;
+    _cursors.addAll(Map<String, int>.from(obj['cursors'] as Map));
   }
 
   // 把一次拉取的结果合并进镜像；deleted 行也保留，用来提示“云端已删除”
-  void applyPull(PullData data) {
+  void applyPull(String groupId, PullData data) {
+    if (_epoch != data.epoch) {
+      _epoch = data.epoch;
+      _cursors.clear();
+      _dirty = true;
+    }
+    if ((_cursors[groupId] ?? 0) != data.rev) {
+      _cursors[groupId] = data.rev;
+      _dirty = true;
+    }
     if (data.items.isEmpty) return;
     _dirty = true;
     for (final rb in data.items) {
@@ -213,7 +233,9 @@ class CloudStore extends ChangeNotifier {
   }
 
   void clear() {
-    if (_entries.isEmpty) return;
+    if (_entries.isEmpty && _cursors.isEmpty) return;
+    _epoch = '';
+    _cursors.clear();
     _entries.clear();
     _dirty = true;
   }
@@ -248,6 +270,9 @@ class CloudStore extends ChangeNotifier {
       try {
         final raw = jsonEncode({
           'schema': _schema,
+          'epoch': _epoch,
+          'cursors': _cursors,
+          'count': _entries.length,
           'items': _entries.values.map((e) => e.toJson()).toList(),
         });
         await file.parent.create(recursive: true);

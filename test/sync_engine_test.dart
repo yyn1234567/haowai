@@ -32,19 +32,22 @@ class _RetryApi extends Api {
   int? itemUpdatedAt;
   final List<String> origins = [];
   List<RemoteBlock> pullItems = const [];
+  int rev = 0;
+  Map<String, int> received = {};
 
   @override
   Future<Map<String, PullData>> pullAll({
     required Map<String, int> cursors,
     required String epoch,
   }) async {
+    received = cursors;
     return {
       for (final group in cursors.keys)
         group: PullData(
           items: pullItems
               .where((e) => e.groupId.isEmpty || e.groupId == group)
               .toList(growable: false),
-          rev: 0,
+          rev: rev,
           epoch: '',
           full: pullFull,
           now: 1700000000,
@@ -189,6 +192,66 @@ void main() {
     await accountStore.clear();
     groupStore.apiForTest = null;
     groupStore.reset();
+  });
+
+  for (final mode in ['冲突', '部分成功', '无可推送群', '全部成功']) {
+    test('仅云端编辑：$mode', () async {
+      final dir = await Directory.systemTemp.createTemp('haowai-cloud-edit-');
+      addTearDown(() => dir.delete(recursive: true));
+      final api = _RetryApi()..conflictFirst = mode != '全部成功';
+      final (store, _, engine) = await _engine(dir, api);
+      final block = await store.create(
+        title: '新稿',
+        body: '',
+        times: const [BlockTime(start: 1000)],
+      );
+      await store.setBinding(
+        block.id,
+        mode == '无可推送群' ? 'hidden' : 'public',
+        'r1',
+        1,
+      );
+      if (mode == '部分成功') await store.setBinding(block.id, 'g609', 'r2', 1);
+      await store.markDirty(block.id);
+      final result = engine.editCloudOnly(block.id, _block(block.id, '旧稿'));
+      if (mode == '全部成功') {
+        await result;
+        expect(store.blocks.single.title, '旧稿');
+        return;
+      }
+      await expectLater(result, throwsA(isA<ApiException>()));
+      final (restored, _, _) = await _engine(dir, api);
+      expect(restored.blocks.single.title, '新稿');
+      final entry = restored.entryOf(block.id)!;
+      if (mode != '无可推送群') expect(entry.conflictGroups, contains('public'));
+      if (mode == '部分成功') expect(entry.versionFor('g609'), 2);
+    });
+  }
+
+  test('重启时只复用与云端镜像一致的游标', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-cursors-');
+    addTearDown(() => dir.delete(recursive: true));
+    final api = _RetryApi()..rev = 5;
+    Future<void> restart() async {
+      final (_, _, engine) = await _engine(dir, api);
+      await engine.sync();
+      expect(engine.error, isNull);
+    }
+
+    await restart();
+    await restart();
+    expect(api.received['public'], 5);
+    final (store, _, _) = await _engine(dir, api);
+    await store.commit(cursors: {'public': 6});
+    await restart();
+    expect(api.received, {'public': 0, 'g609': 5});
+    final file = File('${dir.path}/cloud.json');
+    await file.writeAsString('{');
+    await restart();
+    expect(api.received, {'public': 0, 'g609': 0});
+    await file.delete();
+    await restart();
+    expect(api.received, {'public': 0, 'g609': 0});
   });
 
   test('推送冲突时保留本机并标记冲突，不自动覆盖', () async {

@@ -28,6 +28,17 @@ void main() {
 
   tearDown(() => groupStore.reset());
 
+  test('多个群同时通过申请时合并提示且只显示一次', () {
+    const groups = [
+      {'id': 'g1', 'name': '群一'},
+      {'id': 'g2', 'name': '群二'},
+    ];
+    groupStore.applyRaw({'pending': groups});
+    groupStore.applyRaw({'groups': groups});
+    expect(groupStore.takeApprovalMessage(), '群一、群二 已通过你的申请');
+    expect(groupStore.takeApprovalMessage(), isNull);
+  });
+
   test('群组解析成员、待处理邀请、通知和创建上限', () {
     groupStore.applyRaw({
       'group_limit': 2,

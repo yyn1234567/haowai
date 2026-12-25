@@ -12,7 +12,6 @@ import 'default_actions.dart';
 import 'display_settings.dart';
 import 'groups.dart';
 import 'hidden_store.dart';
-import 'image_store.dart';
 import 'list_page.dart';
 import 'popup_settings.dart';
 import 'reminder.dart';
@@ -43,7 +42,7 @@ Future<void> main() async {
   void cleanFiles() {
     cleanup?.cancel();
     cleanup = Timer(const Duration(milliseconds: 250), () {
-      if (boardStore.readOnly || !cloudStore.loaded) return;
+      if (!boardStore.canSweepResources || !cloudStore.loaded) return;
       unawaited(
         attachmentStore.sweep({
           for (final b in boardStore.blocks)
@@ -62,10 +61,6 @@ Future<void> main() async {
   cloudStore.addListener(cleanFiles);
   cleanFiles();
   runApp(const HaowaiApp());
-  // 启动后回收没有被任何公告引用、且超过保护期的本地图片
-  unawaited(
-    ImageStore.instance.sweep({for (final b in boardStore.blocks) ...b.images}),
-  );
 }
 
 class HaowaiApp extends StatelessWidget {

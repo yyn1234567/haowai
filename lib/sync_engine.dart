@@ -438,7 +438,10 @@ class SyncEngine extends ChangeNotifier {
       }
       final epochAtStart = store.epoch;
       final groups = groupStore.visibleGroups;
-      final cursors = {for (final g in groups) g.id: store.cursorFor(g.id)};
+      final cursors = {
+        for (final g in groups)
+          g.id: cloud.verifiedCursor(g.id, store.cursorFor(g.id), epochAtStart),
+      };
       final pulls = groups.isEmpty
           ? const <String, PullData>{}
           : await api.pullAll(cursors: cursors, epoch: epochAtStart);
@@ -450,7 +453,7 @@ class SyncEngine extends ChangeNotifier {
         if (data == null) continue;
         _serverNow = data.now;
         if (data.full) cloud.removeGroup(g.id);
-        cloud.applyPull(data);
+        cloud.applyPull(g.id, data);
         if (await _applyPulled(g.id, data.items)) boardChanged = true;
         if (data.full) {
           await store.pruneGroupBindings(g.id, {
@@ -644,7 +647,7 @@ class SyncEngine extends ChangeNotifier {
   }
 
   // 把一条本机公告的内容推到它同步的可见群；每个群独立比对版本
-  Future<void> _pushEntry(StoredBlock entry, {Set<String>? onlyGroups}) async {
+  Future<bool> _pushEntry(StoredBlock entry, {Set<String>? onlyGroups}) async {
     final sent = entry.block;
     final sentAt = entry.updatedAt;
     final invalid = validateBlock(sent);
@@ -659,7 +662,7 @@ class SyncEngine extends ChangeNotifier {
               (onlyGroups == null || onlyGroups.contains(b.groupId)),
         )
         .toList(growable: false);
-    if (bindings.isEmpty) return;
+    if (bindings.isEmpty) return false;
     final requireLocal = bindings.every((b) => b.version == 0);
     try {
       await attachmentStore.uploadAll(sent.attachments, api: api);
@@ -671,6 +674,7 @@ class SyncEngine extends ChangeNotifier {
     }
 
     String? firstError;
+    var confirmed = 0;
     for (final b in bindings) {
       if (entry.syncIds[b.groupId] != b.remoteId) continue;
       PutOutcome out;
@@ -691,6 +695,7 @@ class SyncEngine extends ChangeNotifier {
       }
       if (entry.syncIds[b.groupId] != b.remoteId) continue;
       if (!out.conflict) {
+        confirmed++;
         entry.syncVersions[b.groupId] = out.version;
         entry.conflictGroups.remove(b.groupId);
         final item = out.item;
@@ -734,6 +739,7 @@ class SyncEngine extends ChangeNotifier {
         continue;
       }
       if (item.block != null && item.block!.sameContent(sent)) {
+        confirmed++;
         entry.syncVersions[b.groupId] = item.version;
         entry.conflictGroups.remove(b.groupId);
         continue;
@@ -746,7 +752,9 @@ class SyncEngine extends ChangeNotifier {
         entry.updatedAt == sentAt &&
         entry.block.sameContent(sent)) {
       entry.dirty = false;
+      return confirmed == all.length;
     }
+    return false;
   }
 
   // 删掉一条公告在所有群里的副本；removeLocal 时连本机一起清掉
@@ -1137,12 +1145,15 @@ class SyncEngine extends ChangeNotifier {
   Future<void> _editCloudOnly(String id, Block localBefore) async {
     final e = store.entryOf(id) ?? store.entryForAnnouncement(id);
     if (e == null) return;
-    await _pushEntry(e);
-    store.removeEntry(e.block.id);
-    store.addLocalCopy(localBefore);
-    await store.commit();
-    await cloud.commit();
-    notifyListeners();
+    try {
+      if (!await _pushEntry(e)) throw ApiException('未全部同步，新稿已保留在本机');
+      store.removeEntry(e.block.id);
+      store.addLocalCopy(localBefore);
+    } finally {
+      await store.commit();
+      await cloud.commit();
+      notifyListeners();
+    }
   }
 
   // 仅本地：本机这份变成本地独有公告，云端保留旧内容

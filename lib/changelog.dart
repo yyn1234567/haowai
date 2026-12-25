@@ -7,6 +7,7 @@ class ChangelogEntry {
 }
 
 const appChangelog = <ChangelogEntry>[
+  ChangelogEntry('2.2.0', '允许公告附加附件\n不对小图片进行压缩，提高清晰度\n优化公告导出方式'),
   ChangelogEntry('2.1.1', '优化代码，修复bug'),
   ChangelogEntry('2.1.0', '微信公众号链接现在能直接打开微信而非浏览器'),
   ChangelogEntry('2.0.5', '修复潜在的同步问题，优化同步逻辑\n优化传输性能\n清理残留代码'),

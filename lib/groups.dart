@@ -359,11 +359,11 @@ class GroupStore extends ChangeNotifier {
   }
 
   // 首页取走“已通过”的提示后清空，避免重复弹
-  List<GroupInfo> takeApproved() {
-    if (_recentApproved.isEmpty) return const [];
-    final out = List<GroupInfo>.of(_recentApproved);
+  String? takeApprovalMessage() {
+    if (_recentApproved.isEmpty) return null;
+    final names = _recentApproved.map((g) => g.name).join('、');
     _recentApproved.clear();
-    return out;
+    return '$names 已通过你的申请';
   }
 
   GroupInfo? groupOf(String id) {

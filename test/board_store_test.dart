@@ -237,6 +237,7 @@ void main() {
     final store = await _store(dir);
     expect(store.blocks, isEmpty);
     expect(store.saveError, contains('更高版本'));
+    expect(store.canSweepResources, isFalse);
     expect(store.readOnly, isTrue);
     expect(
       dir.listSync().whereType<File>().any((f) => f.path.contains('.newer-9-')),
@@ -265,6 +266,7 @@ void main() {
     expect(store.readOnly, isTrue);
     expect(store.blocks, isEmpty);
     expect(store.saveError, contains('损坏'));
+    expect(store.canSweepResources, isFalse);
     expect(await file.readAsString(), 'not json at all');
   });
 
@@ -277,6 +279,7 @@ void main() {
     final store = BoardStore(file: File('${blocker.path}/board.json'));
     await store.load();
     expect(store.saveError, isNotNull);
+    expect(store.canSweepResources, isFalse);
 
     await expectLater(
       store.create(
@@ -292,6 +295,7 @@ void main() {
     await Directory(blocker.path).create();
     await store.retrySave();
     expect(store.saveError, isNull);
+    expect(store.canSweepResources, isTrue);
   });
 
   test('删除已同步的公告只删本地，云端副本保留', () async {

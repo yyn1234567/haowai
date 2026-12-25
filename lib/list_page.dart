@@ -298,8 +298,11 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   }
 
   Future<void> _sweepImages() async {
-    if (!boardStore.loaded) return;
-    final referenced = <String>{for (final b in boardStore.blocks) ...b.images};
+    if (!boardStore.canSweepResources) return;
+    final referenced = <String>{
+      for (final b in boardStore.blocks) ...b.images,
+      for (final c in boardStore.conflicts) ...c.block.images,
+    };
     await ImageStore.instance.sweep(referenced);
   }
 
@@ -412,7 +415,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     // 第一次同步显示「同步中」
     await _sync();
     if (!mounted) return;
-    _showApprovedToasts();
     unawaited(_checkCalendarPermission(calendarGranted));
     await popupInbox.load();
     if (!mounted) return;
@@ -424,10 +426,8 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   }
 
   void _showApprovedToasts() {
-    for (final g in groupStore.takeApproved()) {
-      _snack('${g.name} 已通过你的申请');
-      break;
-    }
+    final message = groupStore.takeApprovalMessage();
+    if (message != null) _snack(message);
   }
 
   // 前台每 4 分钟同步一次；失败按 1/2/4/8/15 分钟退避，退到后台暂停
@@ -517,6 +517,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
         if (!mounted) return;
       }
     }
+    _showApprovedToasts();
     _refreshItems();
     if (!boardStore.readOnly) {
       _pruneCompleted();
