@@ -24,11 +24,14 @@ String buildExportText(List<Block> blocks) {
   return blocks.map(_buildBlock).join('\n\n');
 }
 
-String _buildBlock(Block b) {
+String buildCopyText(List<Block> blocks) =>
+    blocks.map((b) => _buildBlock(b, copy: true)).join('\n\n');
+
+String _buildBlock(Block b, {bool copy = false}) {
   final lines = <String>[b.title];
   if (b.body.isNotEmpty) {
     for (final line in b.body.split('\n')) {
-      lines.add(_needsEscape(line) ? '$_escape$line' : line);
+      lines.add(!copy && _needsEscape(line) ? '$_escape$line' : line);
     }
   }
   if (b.source.isNotEmpty) lines.add('$_sourcePrefix${b.source}');
@@ -37,7 +40,12 @@ String _buildBlock(Block b) {
     final text = link.text.isEmpty ? '相关链接' : link.text;
     lines.add('$text ${link.url}');
   }
-  if (b.images.isNotEmpty) lines.add(imageMarker);
+  if (!copy) {
+    if (b.images.isNotEmpty) lines.add(imageMarker);
+    for (final file in b.attachments) {
+      lines.add('[附件] ${file.name}');
+    }
+  }
   for (final t in b.times) {
     lines.add('${t.label} ${formatExportTimeOf(t)}');
   }
@@ -49,6 +57,7 @@ bool _needsEscape(String line) {
   final t = line.trim();
   return t.startsWith(_escape) ||
       t == imageMarker ||
+      t.startsWith('[附件] ') ||
       _timeLineRe.hasMatch(t) ||
       _sourceRe.hasMatch(t) ||
       _linkRe.hasMatch(t) ||
@@ -164,7 +173,7 @@ ImportedBlock _parseBlock(List<String> lines) {
   while (cursor > 1) {
     final line = lines[cursor - 1].trim();
     if (line.startsWith(_escape)) break;
-    if (line == imageMarker) {
+    if (line == imageMarker || line.startsWith('[附件] ')) {
       // [图片] 只是标记，TXT 里没有图片数据
       cursor--;
       continue;

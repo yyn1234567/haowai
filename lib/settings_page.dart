@@ -276,12 +276,27 @@ class _SettingsPageState extends State<SettingsPage>
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final blocks = boardStore.blocks;
-      if (blocks.isEmpty) {
+      final candidates = boardStore.blocks;
+      if (candidates.isEmpty) {
         _snack('没有可导出的公告');
         return;
       }
       final now = DateTime.now();
+      if (!mounted) return;
+      final result = await showDialog<({bool copy, List<Block> blocks})>(
+        context: context,
+        builder: (_) => ExportDialog(
+          blocks: candidates,
+          now: now.millisecondsSinceEpoch ~/ 1000,
+        ),
+      );
+      if (result == null || !mounted) return;
+      final blocks = result.blocks;
+      if (result.copy) {
+        await Clipboard.setData(ClipboardData(text: buildCopyText(blocks)));
+        if (mounted) _snack('已复制 ${blocks.length} 条公告');
+        return;
+      }
       final text = buildExportText(blocks);
       final name = '号外-${DateFormat('yyyyMMdd-HHmm').format(now)}.txt';
       final r = await Native.exportText(name, text);
@@ -476,6 +491,99 @@ class _SettingsPageState extends State<SettingsPage>
       title: Text(title),
       trailing: Icon(icon, size: 18, color: AppColors.of(context).meta),
       onTap: onTap,
+    );
+  }
+}
+
+class ExportDialog extends StatefulWidget {
+  const ExportDialog({super.key, required this.blocks, required this.now});
+  final List<Block> blocks;
+  final int now;
+  @override
+  State<ExportDialog> createState() => _ExportDialogState();
+}
+
+class _ExportDialogState extends State<ExportDialog> {
+  late final selected = {
+    for (final b in widget.blocks)
+      if (b.phaseAt(widget.now) != BlockPhase.expired) b,
+  };
+  void finish(bool copy) => Navigator.pop(context, (
+    copy: copy,
+    blocks: widget.blocks.where(selected.contains).toList(),
+  ));
+  @override
+  Widget build(BuildContext context) {
+    final all = selected.length == widget.blocks.length;
+    return AlertDialog(
+      title: const Text('导出公告'),
+      contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      content: SizedBox(
+        width: 380,
+        height: MediaQuery.sizeOf(context).height * 0.5,
+        child: Column(
+          children: [
+            CheckboxListTile(
+              dense: true,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text('全选'),
+              tristate: true,
+              value: all
+                  ? true
+                  : selected.isEmpty
+                  ? false
+                  : null,
+              onChanged: (_) => setState(() {
+                if (all) {
+                  selected.clear();
+                } else {
+                  selected.addAll(widget.blocks);
+                }
+              }),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView.builder(
+                itemCount: widget.blocks.length,
+                itemBuilder: (context, i) {
+                  final b = widget.blocks[i];
+                  return CheckboxListTile(
+                    dense: true,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: Text(
+                      b.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    value: selected.contains(b),
+                    onChanged: (v) => setState(() {
+                      if (v == true) {
+                        selected.add(b);
+                      } else {
+                        selected.remove(b);
+                      }
+                    }),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: selected.isEmpty ? null : () => finish(true),
+          child: const Text('复制'),
+        ),
+        FilledButton(
+          onPressed: selected.isEmpty ? null : () => finish(false),
+          child: const Text('导出'),
+        ),
+      ],
     );
   }
 }

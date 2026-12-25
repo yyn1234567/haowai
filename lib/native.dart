@@ -42,7 +42,6 @@ class Native {
     }
   }
 
-  // 调系统文件选择器选一张图，原生侧会压缩成 JPEG 再返回
   static Future<Uint8List?> pickImage() async {
     try {
       final r = await _ch.invokeMethod<Uint8List>('pickImage');

@@ -1,3 +1,5 @@
+import 'attachments.dart';
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -646,6 +648,7 @@ class BoardStore extends ChangeNotifier {
     required String body,
     required List<BlockTime> times,
     List<String> images = const [],
+    List<Attachment> attachments = const [],
     String source = '',
     List<BlockLink> links = const [],
   }) async {
@@ -654,6 +657,7 @@ class BoardStore extends ChangeNotifier {
       body: body,
       times: times,
       images: images,
+      attachments: attachments,
       source: source,
       links: links,
     );
@@ -673,6 +677,7 @@ class BoardStore extends ChangeNotifier {
           body: b.body,
           times: b.times,
           images: b.images,
+          attachments: b.attachments,
           source: b.source,
           links: b.links,
         ),
@@ -688,6 +693,7 @@ class BoardStore extends ChangeNotifier {
     required String body,
     required List<BlockTime> times,
     required List<String> images,
+    required List<Attachment> attachments,
     required String source,
     required List<BlockLink> links,
     String authorId = '',
@@ -698,6 +704,7 @@ class BoardStore extends ChangeNotifier {
       body: body,
       times: times,
       images: images,
+      attachments: attachments,
       source: source,
       links: links,
     );
@@ -718,6 +725,7 @@ class BoardStore extends ChangeNotifier {
     required String body,
     required List<BlockTime> times,
     List<String> images = const [],
+    List<Attachment> attachments = const [],
     String source = '',
     List<BlockLink> links = const [],
   }) async {
@@ -732,6 +740,7 @@ class BoardStore extends ChangeNotifier {
       body: body,
       times: times,
       images: images,
+      attachments: attachments,
       source: source,
       links: links,
     );
@@ -833,6 +842,7 @@ class BoardStore extends ChangeNotifier {
       body: source.body,
       times: source.times,
       images: source.images,
+      attachments: source.attachments,
       source: source.source,
       links: source.links,
     );
@@ -1011,6 +1021,7 @@ class BoardStore extends ChangeNotifier {
     body: b.body,
     times: b.times,
     images: b.images,
+    attachments: b.attachments,
     source: b.source,
     links: b.links,
   );

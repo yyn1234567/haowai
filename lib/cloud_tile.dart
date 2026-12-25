@@ -77,7 +77,11 @@ class CloudTile extends StatelessWidget {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        meta,
+                        !removed &&
+                                block != null &&
+                                block.attachments.isNotEmpty
+                            ? '${block.attachments.length}个附件 · $meta'
+                            : meta,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 12, color: colors.meta),

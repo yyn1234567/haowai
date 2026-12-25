@@ -21,6 +21,7 @@ import java.io.File
 import java.nio.charset.Charset
 
 class MainActivity : FlutterActivity() {
+    private lateinit var attachments: AttachmentChannel
     private val channelName = "haowai/native"
 
     private val pickImageRequest = 4101
@@ -40,6 +41,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        attachments = AttachmentChannel(this, flutterEngine.dartExecutor.binaryMessenger)
         val methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         methodChannel
             .setMethodCallHandler { call, result ->
@@ -252,8 +254,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    // ---------- 选图（原生压缩后把 JPEG 字节交给 Flutter） ----------
-
     private fun pickImage(result: MethodChannel.Result) {
         if (pendingPickResult != null) {
             result.success(null)
@@ -282,34 +282,57 @@ class MainActivity : FlutterActivity() {
         }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-        var sample = 1
-        val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
-        while (maxSide / sample > 1600) sample *= 2
-
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+        val limit = 5 * 1024 * 1024
+        if (bounds.outMimeType in setOf("image/jpeg", "image/png", "image/webp")) {
+            contentResolver.openInputStream(uri)?.use { input ->
+                val original = ByteArrayOutputStream()
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) return original.toByteArray()
+                    if (original.size() + n > limit) break
+                    original.write(buffer, 0, n)
+                }
+            }
         }
-        var bmp = contentResolver.openInputStream(uri)?.use {
+
+        var sample = 1
+        val maxPixels = minOf(16_000_000L, Runtime.getRuntime().maxMemory() / 24)
+        while (bounds.outWidth.toLong() / sample * (bounds.outHeight / sample) > maxPixels ||
+            maxOf(bounds.outWidth, bounds.outHeight) / sample > 16384
+        ) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val image = contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, opts)
         } ?: return null
 
-        bmp = rotateByExif(bmp, exifOrientation(uri))
-
-        val longest = maxOf(bmp.width, bmp.height)
-        if (longest > 1600) {
-            val scale = 1600f / longest
-            val w = (bmp.width * scale).toInt().coerceAtLeast(1)
-            val h = (bmp.height * scale).toInt().coerceAtLeast(1)
-            val scaled = Bitmap.createScaledBitmap(bmp, w, h, true)
-            if (scaled !== bmp) bmp.recycle()
-            bmp = scaled
+        var bmp = rotateByExif(image, exifOrientation(uri))
+        val out = object : ByteArrayOutputStream() {
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                if (size() <= limit) super.write(bytes, offset, length)
+            }
         }
-
-        val out = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
-        bmp.recycle()
-        return out.toByteArray()
+        try {
+            while (true) {
+                val format = if (bmp.hasAlpha()) {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                } else Bitmap.CompressFormat.JPEG
+                for (quality in intArrayOf(96, 92, 88, 84, 80)) {
+                    out.reset()
+                    if (!bmp.compress(format, quality, out)) return null
+                    if (out.size() in 1..limit) return out.toByteArray()
+                }
+                val w = (bmp.width * 0.85).toInt().coerceAtLeast(1)
+                val h = (bmp.height * 0.85).toInt().coerceAtLeast(1)
+                if (w == bmp.width && h == bmp.height) return null
+                val scaled = Bitmap.createScaledBitmap(bmp, w, h, true)
+                bmp.recycle()
+                bmp = scaled
+            }
+        } finally {
+            bmp.recycle()
+        }
     }
 
     private fun exifOrientation(uri: Uri): Int {
@@ -465,6 +488,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (::attachments.isInitialized) attachments.handleResult(requestCode, resultCode, data)
         when (requestCode) {
             pickImageRequest -> {
                 val result = pendingPickResult ?: return
@@ -484,6 +508,8 @@ class MainActivity : FlutterActivity() {
                                 result.error("pick", "图片读取失败", null)
                             }
                         }
+                    } catch (_: OutOfMemoryError) {
+                        runOnUiThread { result.error("pick", "图片过大", null) }
                     } catch (e: Exception) {
                         runOnUiThread { result.error("pick", e.message ?: "图片读取失败", null) }
                     }

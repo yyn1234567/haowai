@@ -1,3 +1,5 @@
+import 'attachments.dart';
+
 // 公告当前处于哪个显示阶段
 enum BlockPhase { normal, soon, ongoing, expired }
 
@@ -75,6 +77,7 @@ class Block {
     required this.body,
     required List<BlockTime> times,
     this.images = const [],
+    this.attachments = const [],
     this.source = '',
     List<BlockLink> links = const [],
   }) : times = _normalizeTimes(times),
@@ -93,6 +96,7 @@ class Block {
 
   // 图片文件名（本地内容哈希或服务端文件名），按显示顺序
   final List<String> images;
+  final List<Attachment> attachments;
 
   // 出处
   final String source;
@@ -131,6 +135,10 @@ class Block {
     for (var i = 0; i < times.length; i++) {
       if (!times[i].sameAs(other.times[i])) return false;
     }
+    if (attachments.length != other.attachments.length) return false;
+    for (var i = 0; i < attachments.length; i++) {
+      if (attachments[i] != other.attachments[i]) return false;
+    }
     if (images.length != other.images.length) return false;
     for (var i = 0; i < images.length; i++) {
       if (images[i] != other.images[i]) return false;
@@ -166,6 +174,10 @@ class Block {
       title: (j['title'] as String?) ?? '',
       body: (j['body'] as String?) ?? '',
       times: times,
+      attachments: [
+        for (final f in (j['attachments'] as List?) ?? [])
+          Attachment.fromJson(Map<String, dynamic>.from(f as Map)),
+      ],
       images: ((j['images'] as List?) ?? const []).whereType<String>().toList(
         growable: false,
       ),
@@ -180,6 +192,7 @@ class Block {
     'body': body,
     'times': times.map((e) => e.toJson()).toList(),
     'images': images,
+    'attachments': attachments.map((e) => e.toJson()).toList(),
     'source': source,
     'links': links.map((e) => e.toJson()).toList(),
   };

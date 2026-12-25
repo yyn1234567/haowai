@@ -86,7 +86,7 @@ class ImageStore {
   Future<String> saveLocal(Uint8List bytes) async {
     final name =
         '${sha256.convert(bytes).toString().substring(0, 16)}'
-        '${_extFor(bytes)}';
+        '${extFor(bytes)}';
     final dir = await _dirOrCreate();
     if (dir == null) return name;
     final file = File('${dir.path}${Platform.pathSeparator}$name');
@@ -220,13 +220,11 @@ class ImageStore {
     _bytes -= removed.length;
   }
 
-  // 按文件头判断扩展名；原生选图压缩成 JPEG，正常都走 .jpg
-  static String _extFor(Uint8List data) {
-    if (data.length >= 3 &&
-        data[0] == 0xFF &&
-        data[1] == 0xD8 &&
-        data[2] == 0xFF) {
-      return '.jpg';
+  static String extFor(Uint8List data) {
+    if (data.length >= 12 &&
+        String.fromCharCodes(data, 0, 4) == 'RIFF' &&
+        String.fromCharCodes(data, 8, 12) == 'WEBP') {
+      return '.webp';
     }
     if (data.length >= 8 &&
         data[0] == 0x89 &&

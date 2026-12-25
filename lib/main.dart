@@ -1,3 +1,5 @@
+import 'attachments.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -37,6 +39,28 @@ Future<void> main() async {
   ]);
   if (!accountStore.onboarded) await accountStore.enterOffline();
   if (accountStore.online) await groupStore.loadCache();
+  Timer? cleanup;
+  void cleanFiles() {
+    cleanup?.cancel();
+    cleanup = Timer(const Duration(milliseconds: 250), () {
+      if (boardStore.readOnly || !cloudStore.loaded) return;
+      unawaited(
+        attachmentStore.sweep({
+          for (final b in boardStore.blocks)
+            for (final f in b.attachments) f.id,
+          for (final c in boardStore.conflicts)
+            for (final f in c.block.attachments) f.id,
+          for (final c in cloudStore.entries)
+            if (!c.deleted && c.block != null)
+              for (final f in c.block!.attachments) f.id,
+        }),
+      );
+    });
+  }
+
+  boardStore.addListener(cleanFiles);
+  cloudStore.addListener(cleanFiles);
+  cleanFiles();
   runApp(const HaowaiApp());
   // 启动后回收没有被任何公告引用、且超过保护期的本地图片
   unawaited(

@@ -1565,6 +1565,13 @@ class _BlockItem extends StatelessWidget {
                         ),
                       ],
                     ],
+                    if (block.attachments.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        '${block.attachments.length}个附件',
+                        style: TextStyle(fontSize: 13, color: colors.meta),
+                      ),
+                    ],
                     if (showDetails && block.images.isNotEmpty) ...[
                       const SizedBox(height: 10),
                       BlockImages(
@@ -1706,12 +1713,11 @@ class _BodyPreview extends StatelessWidget {
           Directionality.of(context),
         );
 
-        // 不超过 8 行完整显示；超过 8 行时折叠到 5 行，第 6 行渐隐
         final int cap;
         if (mode == BodyDisplayMode.lines) {
           cap = lines;
         } else {
-          cap = count <= 8 ? count : 5;
+          cap = count <= 10 ? count : 7;
         }
         if (cap <= 0 || count <= cap) {
           return Text(text, style: style);

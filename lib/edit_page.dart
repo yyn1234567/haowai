@@ -1,3 +1,6 @@
+import 'attachments.dart';
+import 'attachment_ui.dart';
+
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -63,6 +66,7 @@ class _EditPageState extends State<EditPage> {
 
   // 已有图片（本地库文件名）和本次新选、还没落盘的图片放在同一个列表里
   late List<_EditorImage> _images;
+  List<Attachment> _files = const [];
 
   bool _saving = false;
   bool _picking = false;
@@ -120,6 +124,7 @@ class _EditPageState extends State<EditPage> {
             isRange: t.isRange,
           ),
       ];
+      _files = b.attachments;
       _images = b.images.map(_EditorImage.remote).toList();
     }
   }
@@ -202,6 +207,7 @@ class _EditPageState extends State<EditPage> {
           _body.text.trim().isNotEmpty ||
           _source.text.trim().isNotEmpty ||
           _hasLinkInput ||
+          _files.isNotEmpty ||
           _images.isNotEmpty ||
           _entries.length > 1 ||
           _entries.any((e) => e.isRange) ||
@@ -214,6 +220,7 @@ class _EditPageState extends State<EditPage> {
         _body.text != b.body ||
         _source.text != b.source ||
         _linksDirty(b) ||
+        !listEquals(_files, b.attachments) ||
         !listEquals(_remoteImageNames, b.images) ||
         _hasLocalImages) {
       return true;
@@ -326,7 +333,8 @@ class _EditPageState extends State<EditPage> {
           PreviewItem(
             image: MemoryImage(bytes),
             load: () async => bytes,
-            filename: '号外-${DateTime.now().millisecondsSinceEpoch}.jpg',
+            filename:
+                '号外-${DateTime.now().millisecondsSinceEpoch}${ImageStore.extFor(bytes)}',
           ),
         );
       } else {
@@ -428,6 +436,7 @@ class _EditPageState extends State<EditPage> {
             body: body,
             times: times,
             images: names,
+            attachments: _files,
             source: source,
             links: links,
           );
@@ -451,6 +460,7 @@ class _EditPageState extends State<EditPage> {
             body: body,
             times: times,
             images: names,
+            attachments: _files,
             source: source,
             links: links,
           ),
@@ -471,6 +481,7 @@ class _EditPageState extends State<EditPage> {
         body: body,
         times: times,
         images: names,
+        attachments: _files,
         source: source,
         links: links,
       );
@@ -713,6 +724,11 @@ class _EditPageState extends State<EditPage> {
                 onAdd: _pickImage,
                 onRemove: _removeImage,
                 onPreview: _previewImage,
+              ),
+              const SizedBox(height: 12),
+              AttachmentEditor(
+                files: _files,
+                onChanged: (files) => setState(() => _files = files),
               ),
             ],
           ),

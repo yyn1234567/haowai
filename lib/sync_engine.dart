@@ -1,3 +1,5 @@
+import 'attachments.dart';
+
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -660,6 +662,7 @@ class SyncEngine extends ChangeNotifier {
     if (bindings.isEmpty) return;
     final requireLocal = bindings.every((b) => b.version == 0);
     try {
+      await attachmentStore.uploadAll(sent.attachments, api: api);
       await _ensureImages(sent, requireLocal: requireLocal);
     } on ApiException {
       rethrow;
@@ -1183,6 +1186,7 @@ class SyncEngine extends ChangeNotifier {
     final invalid = validateBlock(block);
     if (invalid != null) throw ApiException(invalid);
     try {
+      await attachmentStore.uploadAll(block.attachments, api: api);
       await _ensureImages(block);
     } on ApiException {
       rethrow;

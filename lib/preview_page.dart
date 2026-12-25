@@ -1,3 +1,5 @@
+import 'attachment_ui.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -421,6 +423,10 @@ class _PreviewPageState extends State<PreviewPage> {
               ),
             ],
             const SizedBox(height: 24),
+            if (block.attachments.isNotEmpty) ...[
+              AttachmentList(files: block.attachments),
+              const SizedBox(height: 12),
+            ],
             _TimeBlock(
               times: block.times,
               nowSec: nowSec,
