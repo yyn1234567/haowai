@@ -62,6 +62,24 @@ void main() {
     await accountStore.clear();
   });
 
+  test('弹窗内容相同不重复通知，修改正文或已读状态仍通知', () async {
+    final api = _FakePopupApi();
+    final inbox = PopupInbox(api, () => 'device-1');
+    var changes = 0;
+    inbox.addListener(() => changes++);
+    for (final item in [
+      _popup('p', 1),
+      _popup('p', 1),
+      _popup('p', 1, body: '新'),
+      _popup('p', 1, body: '新', read: true),
+    ]) {
+      api.items = [item];
+      await inbox.load(force: true);
+    }
+    expect(changes, 3);
+    expect(inbox.unreadCount, 0);
+  });
+
   test('只保留重要弹窗，按创建时间倒序，读取已读状态', () async {
     final api = _FakePopupApi()
       ..items = [

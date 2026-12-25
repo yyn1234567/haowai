@@ -12,6 +12,7 @@ import 'default_actions.dart';
 import 'display_settings.dart';
 import 'groups.dart';
 import 'hidden_store.dart';
+import 'image_store.dart';
 import 'list_page.dart';
 import 'popup_settings.dart';
 import 'reminder.dart';
@@ -38,10 +39,12 @@ Future<void> main() async {
   ]);
   if (!accountStore.onboarded) await accountStore.enterOffline();
   if (accountStore.online) await groupStore.loadCache();
-  Timer? cleanup;
-  void cleanFiles() {
-    cleanup?.cancel();
-    cleanup = Timer(const Duration(milliseconds: 250), () {
+  Timer? attachments;
+  Timer? images;
+  void cleanAttachments() {
+    attachments?.cancel();
+    attachmentStore.pauseCleanup();
+    attachments = Timer(const Duration(milliseconds: 250), () {
       if (!boardStore.canSweepResources || !cloudStore.loaded) return;
       unawaited(
         attachmentStore.sweep({
@@ -57,8 +60,27 @@ Future<void> main() async {
     });
   }
 
+  void cleanFiles() {
+    cleanAttachments();
+    images?.cancel();
+    images = Timer(const Duration(seconds: 3), () {
+      if (!boardStore.canSweepResources) return;
+      final revision = boardStore.revision;
+      unawaited(
+        ImageStore.instance.sweep(
+          {
+            for (final b in boardStore.blocks) ...b.images,
+            for (final c in boardStore.conflicts) ...c.block.images,
+          },
+          stillValid: () =>
+              boardStore.revision == revision && boardStore.canSweepResources,
+        ),
+      );
+    });
+  }
+
   boardStore.addListener(cleanFiles);
-  cloudStore.addListener(cleanFiles);
+  cloudStore.addListener(cleanAttachments);
   cleanFiles();
   runApp(const HaowaiApp());
 }

@@ -171,6 +171,7 @@ class ImageStore {
   Future<int> sweep(
     Set<String> referenced, {
     Duration minAge = const Duration(hours: 24),
+    bool Function()? stillValid,
   }) async {
     final dir = await _dirOrCreate();
     if (dir == null) return 0;
@@ -184,6 +185,7 @@ class ImageStore {
         if (referenced.contains(name)) continue;
         final stat = await e.stat();
         if (stat.modified.isAfter(cutoff)) continue;
+        if (stillValid != null && !stillValid()) break;
         try {
           await e.delete();
           removed++;

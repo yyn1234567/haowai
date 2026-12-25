@@ -84,7 +84,13 @@ class AttachmentStore {
     }
   }
 
+  void pauseCleanup() {
+    _timer?.cancel();
+    _keep = null;
+  }
+
   Future<void> sweep(Set<String> keep) async {
+    _timer?.cancel();
     _keep = keep;
     if (_picking) return;
     try {

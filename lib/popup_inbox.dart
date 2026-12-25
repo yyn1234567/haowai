@@ -57,6 +57,7 @@ class PopupInbox extends ChangeNotifier {
               final c = b.createdAt.compareTo(a.createdAt);
               return c != 0 ? c : b.id.compareTo(a.id);
             });
+      if (_loaded && listEquals(_items, items)) return;
       _items = List.unmodifiable(items);
       _loaded = true;
       notifyListeners();

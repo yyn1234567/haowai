@@ -420,6 +420,43 @@ void main() {
     expect(engine.cloudItems, isEmpty);
   });
 
+  test('同名公告按完整内容补绑，第二个群复用刚认领的逻辑公告', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-sync-index-');
+    addTearDown(() => dir.delete(recursive: true));
+    final api = _RetryApi()..pullFull = false;
+    final (store, cloud, engine) = await _engine(dir, api);
+    final other = await store.create(
+      title: '同名',
+      body: '不同正文',
+      times: const [BlockTime(start: 1000)],
+    );
+    final own = await store.create(
+      title: '同名',
+      body: '',
+      times: const [BlockTime(start: 1000)],
+    );
+    for (final group in ['public', 'g609']) {
+      cloud.putRemote(
+        RemoteBlock(
+          id: 'r-$group',
+          announcementId: 'aid',
+          groupId: group,
+          block: _block('r-$group', '同名'),
+          version: 1,
+          updatedAt: 100,
+          updatedBy: 'srv',
+          deleted: false,
+          authorId: group == 'public' ? 'yyn' : 'other',
+        ),
+      );
+    }
+    await engine.sync();
+    expect(store.entryOf(other.id)!.uploaded, isFalse);
+    expect(store.entryOf(own.id)!.groups, {'public', 'g609'});
+    expect(engine.cloudItems, isEmpty);
+    expect(engine.noticeIds, isEmpty);
+  });
+
   test('同一条公告在两个群只显示一条，时间相同优先私有群', () async {
     final dir = await Directory.systemTemp.createTemp('haowai-sync-merge-');
     addTearDown(() => dir.delete(recursive: true));

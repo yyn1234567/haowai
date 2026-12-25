@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'account.dart';
 import 'api.dart';
 import 'board_store.dart';
+import 'cloud_metadata.dart';
 import 'cloud_store.dart';
 import 'groups.dart';
 import 'hidden_store.dart';
@@ -116,87 +117,6 @@ class SyncEngine extends ChangeNotifier {
   String _keyOfCloud(CloudEntry e) =>
       e.announcementId.isNotEmpty ? e.announcementId : e.id;
 
-  bool _isPrivateGroup(String groupId) {
-    final g = groupStore.groupOf(groupId);
-    return g != null && !g.isPublic;
-  }
-
-  CloudEntry _pickLatest(Iterable<CloudEntry> rows) {
-    var best = rows.first;
-    for (final row in rows.skip(1)) {
-      if (row.updatedAt > best.updatedAt) {
-        best = row;
-      } else if (row.updatedAt == best.updatedAt) {
-        final bestPrivate = _isPrivateGroup(best.groupId);
-        final rowPrivate = _isPrivateGroup(row.groupId);
-        if (rowPrivate != bestPrivate) {
-          if (rowPrivate) best = row;
-        } else if (row.version > best.version) {
-          best = row;
-        } else if (row.version == best.version &&
-            row.id.compareTo(best.id) < 0) {
-          best = row;
-        }
-      }
-    }
-    return best;
-  }
-
-  List<String> _namesOf(Set<String> ids) {
-    final byId = <String, GroupInfo>{};
-    final order = <String, int>{};
-    for (var i = 0; i < groupStore.groups.length; i++) {
-      final g = groupStore.groups[i];
-      byId[g.id] = g;
-      order[g.id] = i;
-    }
-    final ordered = ids.where(byId.containsKey).toList()
-      ..sort((a, b) => (order[a] ?? 0).compareTo(order[b] ?? 0));
-    return [
-      for (final id in ordered) byId[id]!.name.isEmpty ? id : byId[id]!.name,
-    ];
-  }
-
-  String _personOf(CloudEntry row) {
-    if (row.updatedBy == 'admin') return '';
-    final name = row.updatedByName.trim();
-    return name.isNotEmpty ? name : row.author.trim();
-  }
-
-  // 最新改动：修改过取最新修改行；都是新建取最早一行；没有存活行表示已删除
-  ({String person, int time, String action}) _changeOf(
-    List<CloudEntry> rows,
-    List<CloudEntry> liveRows,
-  ) {
-    if (liveRows.isEmpty) {
-      if (rows.isEmpty) return (person: '', time: 0, action: '');
-      final last = _pickLatest(rows);
-      return (person: _personOf(last), time: last.updatedAt, action: '');
-    }
-    final modified = liveRows
-        .where((e) => e.version > 1)
-        .toList(growable: false);
-    if (modified.isNotEmpty) {
-      final row = _pickLatest(modified);
-      return (person: _personOf(row), time: row.updatedAt, action: '修改');
-    }
-    var earliest = liveRows.first;
-    for (final row in liveRows.skip(1)) {
-      if (row.updatedAt < earliest.updatedAt ||
-          (row.updatedAt == earliest.updatedAt &&
-              (row.version < earliest.version ||
-                  (row.version == earliest.version &&
-                      row.id.compareTo(earliest.id) < 0)))) {
-        earliest = row;
-      }
-    }
-    return (
-      person: earliest.author.trim(),
-      time: earliest.updatedAt,
-      action: '创建',
-    );
-  }
-
   // ---------- 云端页 ----------
 
   List<CloudItem> get cloudItems {
@@ -211,32 +131,25 @@ class SyncEngine extends ChangeNotifier {
 
   List<CloudItem> _buildCloudItems() {
     final visible = groupStore.visibleIds.toSet();
-    final originKeys = <String>{
-      for (final e in store.allEntries)
-        if (e.originId.isNotEmpty) e.originId,
-    };
-    final originAnnouncements = <String>{};
-    if (originKeys.isNotEmpty) {
-      for (final entry in cloud.entries) {
-        final key = _keyOfCloud(entry);
-        if (originKeys.contains(entry.id) ||
-            originKeys.contains(entry.announcementId) ||
-            originKeys.contains(key)) {
-          originAnnouncements.add(key);
-        }
-      }
+    final metadata = CloudMetadata(groupStore.groups);
+    final originKeys = <String>{};
+    final localByAnnouncement = <String, StoredBlock>{};
+    for (final e in store.allEntries) {
+      if (e.originId.isNotEmpty) originKeys.add(e.originId);
+      final key = e.announcementId.isNotEmpty ? e.announcementId : e.block.id;
+      localByAnnouncement.putIfAbsent(key, () => e);
     }
+    final originAnnouncements = <String>{};
     final byAnnouncement = <String, List<CloudEntry>>{};
     for (final entry in cloud.entries) {
+      final key = _keyOfCloud(entry);
+      if (originKeys.contains(entry.id) || originKeys.contains(key)) {
+        originAnnouncements.add(key);
+      }
       if (entry.groupId.isNotEmpty && !visible.contains(entry.groupId)) {
         continue;
       }
-      byAnnouncement.putIfAbsent(_keyOfCloud(entry), () => []).add(entry);
-    }
-    final localByAnnouncement = <String, StoredBlock>{};
-    for (final e in store.allEntries) {
-      final key = e.announcementId.isNotEmpty ? e.announcementId : e.block.id;
-      localByAnnouncement.putIfAbsent(key, () => e);
+      byAnnouncement.putIfAbsent(key, () => []).add(entry);
     }
 
     final items = <CloudItem>[];
@@ -250,12 +163,12 @@ class SyncEngine extends ChangeNotifier {
       final local = localByAnnouncement[key];
       if (local == null) {
         if (liveRows.isEmpty) continue;
-        final primary = _pickLatest(liveRows);
+        final primary = metadata.pickLatest(liveRows);
         final groupIds = {
           for (final r in liveRows)
             if (r.groupId.isNotEmpty) r.groupId,
         };
-        final change = _changeOf(rows, liveRows);
+        final change = metadata.changeOf(rows, liveRows);
         items.add(
           CloudItem(
             tag: CloudTag.added,
@@ -263,7 +176,7 @@ class SyncEngine extends ChangeNotifier {
             entries: rows,
             announcementId: key,
             groupIds: groupIds,
-            groupNames: _namesOf(groupIds),
+            groupNames: metadata.namesOf(groupIds),
             changePerson: change.person,
             changeTime: change.time,
             changeAction: change.action,
@@ -317,13 +230,13 @@ class SyncEngine extends ChangeNotifier {
             };
       final CloudEntry primary;
       if (pendingModified.isNotEmpty) {
-        primary = _pickLatest(pendingModified);
+        primary = metadata.pickLatest(pendingModified);
       } else if (pendingRemoved.isNotEmpty) {
         primary = pendingRemoved.first;
       } else {
-        primary = _pickLatest(liveRows);
+        primary = metadata.pickLatest(liveRows);
       }
-      final change = _changeOf(rows, liveRows);
+      final change = metadata.changeOf(rows, liveRows);
       items.add(
         CloudItem(
           tag: tag,
@@ -332,7 +245,7 @@ class SyncEngine extends ChangeNotifier {
           entries: rows,
           announcementId: key,
           groupIds: groupIds,
-          groupNames: _namesOf(groupIds),
+          groupNames: metadata.namesOf(groupIds),
           changePerson: change.person,
           changeTime: change.time,
           changeAction: change.action,
@@ -377,10 +290,8 @@ class SyncEngine extends ChangeNotifier {
     }
     for (final item in cloudItems) {
       if (item.tag == CloudTag.added) continue;
-      final local =
-          store.entryForAnnouncement(item.announcementId) ??
-          store.entryOf(item.announcementId);
-      if (local != null) ids.add(local.block.id);
+      final local = item.local;
+      if (local != null) ids.add(local.id);
     }
     final out = Set<String>.unmodifiable(ids);
     _noticeCache = out;
@@ -557,26 +468,42 @@ class SyncEngine extends ChangeNotifier {
   Future<bool> _relinkOwnCloud() async {
     final me = accountStore.memberId;
     if (me.isEmpty) return false;
+    final entries = cloud.entries;
+    if (entries.isEmpty || store.allEntries.isEmpty) return false;
     final visible = groupStore.visibleIds.toSet();
+    final bound = <(String, String)>{};
+    final locals = <String, StoredBlock>{};
+    final candidates = <String, List<StoredBlock>>{};
+    for (final e in store.allEntries) {
+      final key = e.announcementId.isNotEmpty ? e.announcementId : e.block.id;
+      locals.putIfAbsent(key, () => e);
+      for (final binding in e.syncIds.entries) {
+        bound.add((binding.key, binding.value));
+      }
+      if (e.syncIds.isEmpty &&
+          !e.localOnly &&
+          e.originId.isEmpty &&
+          isOwnBlock(e)) {
+        candidates.putIfAbsent(e.block.title, () => []).add(e);
+      }
+    }
     var changed = false;
-    for (final entry in cloud.entries) {
+    for (final entry in entries) {
       final block = entry.block;
       if (entry.deleted || block == null) continue;
       if (entry.groupId.isNotEmpty && !visible.contains(entry.groupId)) {
         continue;
       }
-      if (store.entryForRemote(entry.id, entry.groupId) != null) continue;
+      if (bound.contains((entry.groupId, entry.id))) continue;
       StoredBlock? match;
-      final byAnnouncement = store.entryForAnnouncement(entry.announcementId);
+      final byAnnouncement = locals[entry.announcementId];
       if (byAnnouncement != null && !byAnnouncement.localOnly) {
         match = byAnnouncement;
       }
       if (match != null && match.syncIds.containsKey(entry.groupId)) continue;
       if (match == null) {
         if (entry.authorId != me) continue;
-        for (final local in store.allEntries) {
-          if (!isOwnBlock(local)) continue;
-          if (local.localOnly || local.originId.isNotEmpty) continue;
+        for (final local in candidates[block.title] ?? const <StoredBlock>[]) {
           if (local.syncIds.isNotEmpty) continue;
           if (!local.block.sameContent(block)) continue;
           match = local;
@@ -585,9 +512,16 @@ class SyncEngine extends ChangeNotifier {
       }
       if (match == null) continue;
       final same = match.block.sameContent(block);
-      if (entry.announcementId.isNotEmpty) {
+      if (entry.announcementId.isNotEmpty &&
+          match.announcementId != entry.announcementId) {
+        final oldKey = match.announcementId.isEmpty
+            ? match.block.id
+            : match.announcementId;
         match.announcementId = entry.announcementId;
+        if (identical(locals[oldKey], match)) locals.remove(oldKey);
+        locals[entry.announcementId] ??= match;
       }
+      bound.add((entry.groupId, entry.id));
       match.syncIds[entry.groupId] = entry.id;
       match.syncVersions[entry.groupId] = same ? entry.version : 0;
       if (!same && match.dirty) match.conflictGroups.add(entry.groupId);

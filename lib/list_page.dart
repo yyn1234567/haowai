@@ -20,7 +20,6 @@ import 'edit_page.dart';
 import 'groups.dart';
 import 'hidden_page.dart';
 import 'hidden_store.dart';
-import 'image_store.dart';
 import 'model.dart';
 import 'native.dart';
 import 'popup_flow.dart';
@@ -32,6 +31,7 @@ import 'settings_page.dart';
 import 'status.dart';
 import 'sync_dialog.dart';
 import 'sync_engine.dart';
+import 'sync_scheduler.dart';
 import 'theme.dart';
 import 'time_display.dart';
 import 'ui.dart';
@@ -59,7 +59,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   int _lastServerNow = 0;
 
   // 本机版本号
-  String _version = '2.1.1';
+  String _version = '2.2.2';
   String? _skippedVersion;
   bool _checkingUpdate = false;
   bool _booted = false;
@@ -79,17 +79,13 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   int _lastTickNow = 0;
   bool _permissionPrompted = false;
 
-  // 本机保存失败提示、日历同步防抖、图片回收、前台定时同步
+  // 本机保存失败提示、日历同步防抖、前台定时同步
   int _lastSaveErrorSeq = 0;
   Timer? _calendarDebounce;
   bool _calendarSyncing = false;
   bool _calendarDirty = false;
   int _lastCalendarError = 0;
-  Timer? _sweepTimer;
-  Timer? _syncTimer;
-  bool _resumed = true;
-  int _failStreak = 0;
-  DateTime _nextSyncAt = DateTime.fromMillisecondsSinceEpoch(0);
+  late final _scheduler = SyncScheduler(_runSync);
   bool _creating = false;
 
   // 第一次打开 App 的标题引导
@@ -115,11 +111,11 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _resumed = state == AppLifecycleState.resumed;
-    if (state == AppLifecycleState.resumed) {
+    final resumed = state == AppLifecycleState.resumed;
+    _scheduler.setForeground(resumed);
+    if (resumed && _booted) {
       unawaited(_recheckPermission());
-      unawaited(_syncReminders());
-      unawaited(_sync(silent: true));
+      unawaited(_scheduler.request(silent: true));
     }
   }
 
@@ -143,13 +139,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   void _onStoreChanged() {
     if (!mounted) return;
     _refreshItems();
-    // 只读（数据文件异常）时不要按空列表清掉已完成/提醒，否则会二次丢状态
-    if (!boardStore.readOnly) {
-      _pruneCompleted();
-      reminderStore.prune(boardStore.ids);
-    }
     _checkSaveError();
-    _scheduleImageSweep();
     _scheduleCalendarSync();
     setState(() {});
   }
@@ -180,7 +170,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   // 日历同步防抖：批量导入、连续编辑时合并成一次原生调用
   void _scheduleCalendarSync() {
-    if (!boardStore.loaded) return;
+    if (!boardStore.loaded || boardStore.readOnly) return;
     _calendarDebounce?.cancel();
     _calendarDebounce = Timer(const Duration(milliseconds: 500), () {
       unawaited(_syncReminders());
@@ -188,7 +178,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   }
 
   Future<void> _syncReminders() async {
-    if (!boardStore.loaded) return;
+    if (!boardStore.loaded || boardStore.readOnly) return;
     if (_calendarSyncing) {
       _calendarDirty = true;
       return;
@@ -197,7 +187,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     if (_items.isEmpty && reminderStore.hasReminders) return;
     _calendarSyncing = true;
     try {
-      final result = await reminderStore.syncNative(boardStore.blocks, _nowSec);
+      final result = await reminderStore.syncNative(_items, _nowSec);
       if (!result.ok) {
         if (result.code != _lastCalendarError) {
           _lastCalendarError = result.code;
@@ -289,23 +279,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     }
   }
 
-  // 只回收没有被任何未删除公告引用的本地图片；24 小时保护编辑中的图
-  void _scheduleImageSweep() {
-    _sweepTimer?.cancel();
-    _sweepTimer = Timer(const Duration(seconds: 3), () {
-      unawaited(_sweepImages());
-    });
-  }
-
-  Future<void> _sweepImages() async {
-    if (!boardStore.canSweepResources) return;
-    final referenced = <String>{
-      for (final b in boardStore.blocks) ...b.images,
-      for (final c in boardStore.conflicts) ...c.block.images,
-    };
-    await ImageStore.instance.sweep(referenced);
-  }
-
   void _checkSaveError() {
     final seq = boardStore.saveErrorSeq;
     if (seq == _lastSaveErrorSeq) return;
@@ -349,8 +322,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     _statusTimer?.cancel();
     _clockTimer?.cancel();
     _calendarDebounce?.cancel();
-    _sweepTimer?.cancel();
-    _syncTimer?.cancel();
+    _scheduler.dispose();
     _scrollController.dispose();
     _status.dispose();
     super.dispose();
@@ -376,14 +348,9 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     if (calendarGranted) await reminderStore.markCalendarGranted();
     _reminderRev = reminderStore.calendarRevision;
     _refreshItems();
-    if (!boardStore.readOnly) {
-      _pruneCompleted();
-      reminderStore.prune(boardStore.ids);
-    }
     if (!mounted) return;
     setState(() => _loading = false);
     _checkSaveError();
-    _scheduleImageSweep();
     _scheduleCalendarSync();
 
     _clockTimer = Timer.periodic(const Duration(seconds: 30), (_) {
@@ -404,7 +371,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
     _booted = true;
     _lastTickNow = _nowSec;
-    _startSyncTimer();
     if (!accountStore.online) {
       _setStatus(AppStatus.offline, autoClear: false);
       unawaited(_checkCalendarPermission(calendarGranted));
@@ -430,18 +396,12 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     if (message != null) _snack(message);
   }
 
-  // 前台每 4 分钟同步一次；失败按 1/2/4/8/15 分钟退避，退到后台暂停
-  void _startSyncTimer() {
-    _syncTimer?.cancel();
-    _syncTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (!_resumed || !_booted || _loading) return;
-      if (DateTime.now().isBefore(_nextSyncAt)) return;
-      unawaited(_sync(silent: true));
-    });
-  }
-
   void _refreshItems() {
     _items = boardStore.blocks;
+    if (boardStore.readOnly) return;
+    final ids = boardStore.ids;
+    _pruneCompleted(ids);
+    unawaited(reminderStore.prune(ids));
   }
 
   // ---------- 已完成（只存本机） ----------
@@ -459,9 +419,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  void _pruneCompleted() {
-    if (boardStore.readOnly) return;
-    final ids = boardStore.ids;
+  void _pruneCompleted(Set<String> ids) {
     final before = _completed.length;
     _completed.removeWhere((id) => !ids.contains(id));
     if (_completed.length != before) unawaited(_saveCompleted());
@@ -494,64 +452,51 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   // ---------- 同步 ----------
 
   // 后台定时同步用 silent：只在失败时亮状态条，成功就安静地收尾
-  Future<void> _sync({bool silent = false}) async {
-    if (!mounted) return;
+  Future<void> _sync() => _scheduler.request();
+
+  Future<bool> _runSync(bool silent) async {
+    if (!mounted) return false;
     if (!accountStore.online) {
       _setStatus(AppStatus.offline, autoClear: false);
-      return;
-    }
-    if (!silent) {
-      _failStreak = 0;
-      _nextSyncAt = DateTime.now();
+      return true;
     }
     final was = _status.value;
     if (!silent) _setStatus(AppStatus.connecting, autoClear: false);
     await syncEngine.sync();
-    if (!mounted) return;
+    if (!mounted) return false;
     if (syncEngine.error == null) {
       final visibleBefore = groupStore.visibleIds.toSet();
       await groupStore.load(force: true, maxAge: const Duration(seconds: 30));
-      if (!mounted) return;
+      if (!mounted) return false;
       if (!setEquals(visibleBefore, groupStore.visibleIds.toSet())) {
         await syncEngine.sync();
-        if (!mounted) return;
+        if (!mounted) return false;
       }
     }
     _showApprovedToasts();
-    _refreshItems();
-    if (!boardStore.readOnly) {
-      _pruneCompleted();
-      reminderStore.prune(boardStore.ids);
-    }
     _scheduleCalendarSync();
     unawaited(popupReads.flush(_api, boardStore.deviceId));
     unawaited(popupInbox.load(force: true));
     setState(() {});
     if (syncEngine.error != null) {
-      _failStreak++;
-      const retryMinutes = [1, 2, 4, 8, 15];
-      final minutes =
-          retryMinutes[(_failStreak - 1).clamp(0, retryMinutes.length - 1)];
-      _nextSyncAt = DateTime.now().add(Duration(minutes: minutes));
       _setStatus(
         isConnectionFailure(syncEngine.error)
             ? AppStatus.offline
             : AppStatus.failed,
         autoClear: false,
       );
-      return;
+      return false;
     }
-    _failStreak = 0;
-    _nextSyncAt = DateTime.now().add(const Duration(minutes: 4));
     if (silent) {
       if (was == AppStatus.connecting ||
           was == AppStatus.offline ||
           was == AppStatus.failed) {
         _setStatus(AppStatus.synced);
       }
-      return;
+      return true;
     }
     _setStatus(AppStatus.synced);
+    return true;
   }
 
   // 失败状态可点开看原因并重试，不自动消失
@@ -618,7 +563,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       );
       if (changed == true && mounted) {
         // 新建的本地公告不上云；只有改到已同步公告时才尽快推上去
-        if (block != null) unawaited(_sync());
+        if (block != null) unawaited(_scheduler.request(afterWrite: true));
       }
     } finally {
       _creating = false;
@@ -643,7 +588,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     );
     if (!mounted) return;
     setState(() {});
-    if (changed == true) unawaited(_sync());
+    if (changed == true) unawaited(_scheduler.request(afterWrite: true));
   }
 
   Future<void> _openSyncScope(String id) async {

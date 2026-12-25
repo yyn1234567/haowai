@@ -155,6 +155,18 @@ class PopupItem {
 
   bool get important => kind != 'normal';
 
+  @override
+  bool operator ==(Object other) =>
+      other is PopupItem &&
+      other.id == id &&
+      other.body == body &&
+      other.kind == kind &&
+      other.createdAt == createdAt &&
+      other.read == read;
+
+  @override
+  int get hashCode => Object.hash(id, body, kind, createdAt, read);
+
   PopupItem markedRead() => PopupItem(
     id: id,
     body: body,
