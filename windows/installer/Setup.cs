@@ -30,7 +30,7 @@ class Setup {
     }
 
     static string DefaultPath() {
-        return Previous ?? (Directory.Exists(@"D:\") ? @"D:\Program Files\board" : @"C:\Program Files\board");
+        return Previous ?? (Directory.Exists(@"D:\") ? @"D:\board" : @"C:\Program Files\board");
     }
 
     static string Validate(string input) {
@@ -172,13 +172,13 @@ class Setup {
         } else if (File.Exists(path)) File.Delete(path);
     }
 
-    static void Install(string dir, bool desktop, bool menu) {
+    static void Install(string dir) {
         Files(dir, false, false);
         Directory.CreateDirectory(Support);
         using (var input = Resource("uninstaller"))
         using (var output = File.Create(Uninstaller)) input.CopyTo(output);
-        Link(Environment.SpecialFolder.DesktopDirectory, dir, desktop);
-        Link(Environment.SpecialFolder.Programs, dir, menu);
+        Link(Environment.SpecialFolder.DesktopDirectory, dir, true);
+        Link(Environment.SpecialFolder.Programs, dir, false);
         if (Previous != null && !Same(dir, Previous)) Files(Previous, true, false);
         using (var key = Registry.CurrentUser.CreateSubKey(Key)) {
             key.SetValue("DisplayName", Name);
@@ -254,7 +254,7 @@ class Setup {
                 Find<Image>("Logo").Source = image;
                 window.Icon = image;
             }
-            Find<TextBlock>("Version").Text = "Windows   /   " + Version.ToString(3);
+            Find<TextBlock>("Version").Text = Version.ToString(3);
             folder = Find<TextBox>("Folder");
             folder.Text = DefaultPath();
             next = Find<Button>("Continue");
@@ -270,12 +270,6 @@ class Setup {
                     picker.SelectedPath = folder.Text;
                     if (picker.ShowDialog() == Forms.DialogResult.OK) folder.Text = picker.SelectedPath;
                 }
-            };
-            Find<Button>("Expand").Click += (s,e) => {
-                var links = Find<WrapPanel>("Links");
-                bool expand = !links.IsVisible;
-                links.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
-                Find<System.Windows.Shapes.Path>("Chevron").RenderTransform = new RotateTransform(expand ? 180 : 0);
             };
             next.Click += Run;
         }
@@ -294,18 +288,16 @@ class Setup {
             busy = true;
             try {
                 location = Validate(folder.Text);
-                bool desktop = Find<CheckBox>("Desktop").IsChecked == true;
-                bool menu = Find<CheckBox>("Menu").IsChecked == true;
                 status.Foreground = Brushes.SlateGray;
                 status.Text = "正在安装…";
                 status.Visibility = Visibility.Visible;
                 Find<StackPanel>("Options").Visibility = Visibility.Collapsed;
                 Find<ProgressBar>("Progress").Visibility = Visibility.Visible;
                 cancel.IsEnabled = next.IsEnabled = false;
-                await Task.Run(() => Install(location, desktop, menu));
+                await Task.Run(() => Install(location));
                 done = true;
                 status.Text = "安装完成";
-                next.Content = "打开号外";
+                next.Content = "打开";
                 cancel.Content = "完成";
             } catch (Exception ex) {
                 Find<StackPanel>("Options").Visibility = Visibility.Visible;

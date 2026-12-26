@@ -15,6 +15,25 @@ abstract final class AppSpace {
   static const double gutter = 20;
 }
 
+abstract final class AppRadius {
+  static const double small = 8;
+  static const double medium = 12;
+  static const double large = 18;
+}
+
+abstract final class AppType {
+  static const TextStyle pageTitle = TextStyle(
+    fontSize: 22,
+    fontWeight: FontWeight.w700,
+  );
+  static const TextStyle sectionTitle = TextStyle(
+    fontSize: 15,
+    fontWeight: FontWeight.w600,
+  );
+  static const TextStyle body = TextStyle(fontSize: 14, height: 1.45);
+  static const TextStyle metadata = TextStyle(fontSize: 12);
+}
+
 // 字段名 / 小标签：12 号、次要色
 class AppLabel extends StatelessWidget {
   const AppLabel(this.text, {super.key, this.bottom = AppSpace.xs});
