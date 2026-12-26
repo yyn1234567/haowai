@@ -9,6 +9,22 @@ import 'package:haowai/popup_inbox.dart';
 import 'package:haowai/theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class _MessagesApi extends Api {
+  _MessagesApi() : super('http://fake');
+
+  bool failDelete = false;
+
+  @override
+  Future<void> clearMessages() async {}
+  final removed = <String>[];
+
+  @override
+  Future<void> deleteMessage(String kind, String id) async {
+    if (failDelete) throw ApiException('删除失败');
+    removed.add('$kind:$id');
+  }
+}
+
 Future<void> _pump(WidgetTester tester) async {
   tester.view.physicalSize = const Size(360, 720);
   tester.view.devicePixelRatio = 1;
@@ -74,6 +90,7 @@ void main() {
   });
 
   tearDown(() async {
+    groupStore.apiForTest = null;
     popupInbox.reset();
     popupReads.resetForTest();
     groupStore.reset();
@@ -135,5 +152,69 @@ void main() {
     expect(find.text('暂无消息'), findsOneWidget);
     expect(find.byTooltip('清除消息'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('消息均可左滑，单条删除失败保留，重试成功仅删目标通知', (tester) async {
+    await _pump(tester);
+    final api = _MessagesApi()..failDelete = true;
+    groupStore.apiForTest = api;
+    expect(find.byType(Dismissible), findsNWidgets(5));
+    final text = find.text('测试同意了你的邀请');
+    await tester.drag(text, const Offset(-260, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('删除失败'), findsOneWidget);
+    expect(text, findsOneWidget);
+    api.failDelete = false;
+    await tester.drag(text, const Offset(-260, 0));
+    await tester.pumpAndSettle();
+    expect(api.removed, ['message:1']);
+    expect(text, findsNothing);
+    expect(find.byKey(const ValueKey('message:1')), findsNothing);
+    expect(find.text('重要通知正文'), findsOneWidget);
+  });
+
+  testWidgets('最新版本可重读、清除后仍保留，单独删除后移除', (tester) async {
+    groupStore.applyRaw({
+      'release': {'version': '2.3.0', 'notes': '新版内容', 'created_at': 100},
+      'messages': [
+        {'id': 1, 'body': '普通通知', 'read': true},
+      ],
+    });
+    await _pump(tester);
+    final api = _MessagesApi();
+    groupStore.apiForTest = api;
+    await tester.tap(find.byTooltip('清除消息'));
+    await tester.pumpAndSettle();
+    expect(find.text('普通通知'), findsNothing);
+    expect(find.text('重要通知正文'), findsOneWidget);
+    expect(find.text('版本更新 2.3.0'), findsOneWidget);
+    await tester.tap(find.text('版本更新 2.3.0'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SelectableText), findsOneWidget);
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.text('版本更新 2.3.0'), const Offset(-260, 0));
+    await tester.pumpAndSettle();
+    expect(api.removed, ['release:2.3.0']);
+    expect(find.text('版本更新 2.3.0'), findsNothing);
+    expect(find.text('重要通知正文'), findsOneWidget);
+  });
+
+  testWidgets('Windows 可用鼠标单删消息', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: lightTheme.copyWith(platform: TargetPlatform.windows),
+        home: const ApplicationsPage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final api = _MessagesApi();
+    groupStore.apiForTest = api;
+    expect(find.byTooltip('删除'), findsNWidgets(5));
+    await tester.tap(find.byTooltip('删除').last);
+    await tester.pumpAndSettle();
+    expect(api.removed, ['message:1']);
+    expect(find.byTooltip('删除'), findsNWidgets(4));
+    expect(find.text('测试同意了你的邀请'), findsNothing);
   });
 }

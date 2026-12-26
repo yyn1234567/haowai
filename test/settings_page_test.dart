@@ -54,7 +54,7 @@ void main() {
     expect(find.text('同步'), findsNothing);
     expect(find.text('数据'), findsOneWidget);
     expect(find.text('调试'), findsNothing);
-    expect(find.text('关于'), findsWidgets);
+
     expect(find.text('正文显示'), findsOneWidget);
     expect(find.text('深色模式'), findsOneWidget);
     expect(find.text('接收普通弹窗'), findsOneWidget);
@@ -71,6 +71,8 @@ void main() {
     expect(find.text('运行日志'), findsNothing);
     expect(find.text('清除缓存'), findsNothing);
     expect(find.text('服务器地址'), findsNothing);
+    await tester.scrollUntilVisible(find.text('关于'), 100);
+    expect(find.text('关于'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 

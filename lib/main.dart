@@ -1,6 +1,7 @@
 import 'attachments.dart';
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -105,6 +106,26 @@ class HaowaiApp extends StatelessWidget {
           GlobalWidgetsLocalizations.delegate,
           GlobalCupertinoLocalizations.delegate,
         ],
+        builder: Platform.isWindows
+            ? (context, child) {
+                final media = MediaQuery.of(context);
+                final width = media.size.width.clamp(0.0, 1280.0);
+                return ColoredBox(
+                  color: Theme.of(context).colorScheme.surfaceContainerLow,
+                  child: Center(
+                    child: SizedBox(
+                      width: width,
+                      child: MediaQuery(
+                        data: media.copyWith(
+                          size: Size(width, media.size.height),
+                        ),
+                        child: child!,
+                      ),
+                    ),
+                  ),
+                );
+              }
+            : null,
         home: const ListPage(),
       ),
     );

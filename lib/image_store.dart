@@ -72,7 +72,9 @@ class ImageStore {
         await cached.create(recursive: true);
         return cached;
       }
-      final docs = await getApplicationDocumentsDirectory();
+      final docs = await (Platform.isWindows
+          ? getApplicationSupportDirectory()
+          : getApplicationDocumentsDirectory());
       final dir = Directory('${docs.path}${Platform.pathSeparator}images');
       if (!await dir.exists()) await dir.create(recursive: true);
       _dir = dir;

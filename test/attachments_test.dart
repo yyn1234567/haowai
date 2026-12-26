@@ -101,7 +101,7 @@ void main() {
     await store.sweep({});
     expect(await store.cached(item), isFalse);
   });
-  testWidgets('默认勾选未截止公告，全选与清空，手动选择', (tester) async {
+  testWidgets('默认排除过期和仅本地公告，全选与清空，手动选择', (tester) async {
     final blocks = [
       sample('过期', [1]),
       sample('待办', [1, 3]),
@@ -109,14 +109,16 @@ void main() {
     ];
     await tester.pumpWidget(
       MaterialApp(
-        home: Scaffold(body: ExportDialog(blocks: blocks, now: 2)),
+        home: Scaffold(
+          body: ExportDialog(blocks: blocks, localOnly: const {'明天'}, now: 2),
+        ),
       ),
     );
     List<bool?> values() => tester
         .widgetList<CheckboxListTile>(find.byType(CheckboxListTile))
         .map((e) => e.value)
         .toList();
-    expect(values(), [null, false, true, true]);
+    expect(values(), [null, false, true, false]);
     await tester.tap(find.text('全选'));
     await tester.pump();
     expect(values(), [true, true, true, true]);

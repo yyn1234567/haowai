@@ -8,9 +8,24 @@ class NativeException implements Exception {
   String toString() => message;
 }
 
-// 与 Android 原生打交道：安装 APK、打开系统设置、打开浏览器、选图、导入导出文本
 class Native {
   static const _ch = MethodChannel('haowai/native');
+
+  static Future<bool> closeToTray() async =>
+      await _ch.invokeMethod<bool>('closeToTray') ?? false;
+
+  static Future<void> setCloseToTray(bool value) =>
+      _ch.invokeMethod<void>('setCloseToTray', {'value': value});
+
+  static Future<void> notify(String title, String body) async {
+    try {
+      await _ch.invokeMethod<void>('notify', {'title': title, 'body': body});
+    } on PlatformException {
+      return;
+    } on MissingPluginException {
+      return;
+    }
+  }
 
   // 返回 ok / ok_miui / need_permission / no_handler / missing / error:xxx
   static Future<String> installApk(String path) async {

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 import 'native.dart';
@@ -28,7 +29,8 @@ Future<void> openLink(BuildContext context, String url) async {
   if (_opening) return;
   _opening = true;
   try {
-    if (isWechatArticleUrl(url)) {
+    if (defaultTargetPlatform == TargetPlatform.android &&
+        isWechatArticleUrl(url)) {
       final deepLink = await wechatArticleDeepLink(url);
       if (deepLink != null &&
           await Native.openUrl(deepLink, androidPackage: 'com.tencent.mm')) {

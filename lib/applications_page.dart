@@ -9,6 +9,7 @@ import 'groups.dart';
 import 'popup_flow.dart';
 import 'popup_inbox.dart';
 import 'theme.dart';
+import 'time_display.dart';
 import 'ui.dart';
 
 // 消息中心：重要弹窗、群邀请、邀请结果通知和旧的入群申请都统一放在这里
@@ -94,114 +95,241 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
       ..showSnackBar(SnackBar(content: Text(msg)));
   }
 
+  Widget _deletable({
+    required String id,
+    required Future<void> Function() remove,
+    required Widget child,
+  }) {
+    final theme = Theme.of(context);
+    final desktop = theme.platform == TargetPlatform.windows;
+    return Dismissible(
+      key: ValueKey(id),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        padding: const EdgeInsets.only(right: 20),
+        alignment: Alignment.centerRight,
+        color: theme.colorScheme.error,
+        child: Icon(
+          Icons.delete_outline_rounded,
+          color: theme.colorScheme.onError,
+        ),
+      ),
+      confirmDismiss: (_) async {
+        await _act(remove);
+        return false;
+      },
+      child: desktop
+          ? Row(
+              children: [
+                Expanded(child: child),
+                IconButton(
+                  tooltip: '删除',
+                  onPressed: _busy ? null : () => _act(remove),
+                  icon: const Icon(Icons.delete_outline_rounded),
+                ),
+                const SizedBox(width: 8),
+              ],
+            )
+          : child,
+    );
+  }
+
+  Widget _release(
+    String version,
+    String notes,
+    int createdAt,
+    Future<void> Function() remove,
+  ) {
+    final title = '版本更新 $version';
+    final date = createdAt > 0
+        ? formatEditorTime(
+            DateTime.fromMillisecondsSinceEpoch(createdAt * 1000),
+          )
+        : null;
+    return _deletable(
+      id: 'release:$version',
+      remove: remove,
+      child: ListTile(
+        title: Text(title),
+        subtitle: Text(notes, maxLines: 2, overflow: TextOverflow.ellipsis),
+        onTap: () => showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(title),
+            scrollable: true,
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (date != null) ...[
+                  Text(
+                    date,
+                    style: TextStyle(
+                      color: AppColors.of(ctx).meta,
+                      fontSize: 12,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                SelectableText(
+                  notes,
+                  style: const TextStyle(fontSize: 15, height: 1.65),
+                ),
+              ],
+            ),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('确定'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final rows = <Widget>[
       for (final p in popupInbox.items)
-        ListTile(
-          title: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Padding(
-                padding: EdgeInsets.only(top: 2),
-                child: ImportantBadge(),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  p.body,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 15,
-                    height: 1.4,
-                    fontWeight: p.read ? FontWeight.w400 : FontWeight.w600,
-                    color: colors.title,
+        _deletable(
+          id: 'popup:${p.id}',
+          remove: () => popupInbox.delete(p),
+          child: ListTile(
+            title: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: p.important
+                      ? const ImportantBadge()
+                      : Icon(
+                          Icons.star_rounded,
+                          size: 19,
+                          color: colors.soonFg,
+                        ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    p.body,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      height: 1.4,
+                      fontWeight: p.read ? FontWeight.w400 : FontWeight.w600,
+                      color: colors.title,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
+            onTap: () => _openPopup(p),
           ),
-          onTap: () => _openPopup(p),
+        ),
+      if (groupStore.release case final release?)
+        _release(
+          release.version,
+          release.notes,
+          release.createdAt,
+          () => groupStore.deleteRelease(release.version),
         ),
       for (final invite in groupStore.invites)
-        ListTile(
-          title: Text('${invite.inviter}邀请你加入群组${invite.groupName}'),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextButton(
-                onPressed: _busy
-                    ? null
-                    : () => _act(
-                        () => groupStore.respondInvite(
-                          invite.groupId,
-                          accept: false,
+        _deletable(
+          id: 'invite:${invite.groupId}',
+          remove: () => groupStore.deleteInvite(invite),
+          child: ListTile(
+            title: Text('${invite.inviter}邀请你加入群组${invite.groupName}'),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _act(
+                          () => groupStore.respondInvite(
+                            invite.groupId,
+                            accept: false,
+                          ),
                         ),
-                      ),
-                child: const Text('拒绝'),
-              ),
-              FilledButton(
-                onPressed: _busy
-                    ? null
-                    : () => _act(
-                        () => groupStore.respondInvite(
-                          invite.groupId,
-                          accept: true,
+                  child: const Text('拒绝'),
+                ),
+                FilledButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _act(
+                          () => groupStore.respondInvite(
+                            invite.groupId,
+                            accept: true,
+                          ),
                         ),
-                      ),
-                child: const Text('同意'),
-              ),
-            ],
+                  child: const Text('同意'),
+                ),
+              ],
+            ),
           ),
         ),
       for (final r in groupStore.incoming)
-        ListTile(
-          title: Text(r.groupName.isEmpty ? '群组' : r.groupName),
-          subtitle: Text(
-            '${r.username} 申请加入',
-            style: TextStyle(fontSize: 12, color: colors.meta),
-          ),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextButton(
-                onPressed: _busy
-                    ? null
-                    : () => _act(() => groupStore.reject(r)),
-                child: const Text('拒绝'),
-              ),
-              FilledButton(
-                onPressed: _busy
-                    ? null
-                    : () => _act(() => groupStore.approve(r)),
-                child: const Text('同意'),
-              ),
-            ],
+        _deletable(
+          id: 'incoming:${r.groupId}:${r.memberId}',
+          remove: () => groupStore.deleteIncoming(r),
+          child: ListTile(
+            title: Text(r.groupName.isEmpty ? '群组' : r.groupName),
+            subtitle: Text(
+              '${r.username} 申请加入',
+              style: TextStyle(fontSize: 12, color: colors.meta),
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _act(() => groupStore.reject(r)),
+                  child: const Text('拒绝'),
+                ),
+                FilledButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _act(() => groupStore.approve(r)),
+                  child: const Text('同意'),
+                ),
+              ],
+            ),
           ),
         ),
       for (final g in groupStore.pending)
-        ListTile(
-          title: Text(g.name),
-          subtitle: Text(
-            '已申请',
-            style: TextStyle(fontSize: 12, color: colors.meta),
-          ),
-          trailing: Text(
-            '待同意',
-            style: TextStyle(fontSize: 12, color: colors.meta),
+        _deletable(
+          id: 'pending:${g.id}',
+          remove: () => groupStore.deletePending(g),
+          child: ListTile(
+            title: Text(g.name),
+            subtitle: Text(
+              '已申请',
+              style: TextStyle(fontSize: 12, color: colors.meta),
+            ),
+            trailing: Text(
+              '待同意',
+              style: TextStyle(fontSize: 12, color: colors.meta),
+            ),
           ),
         ),
       for (final m in groupStore.messages)
-        ListTile(
-          title: Text(m.body),
-          subtitle: m.groupName.isEmpty
-              ? null
-              : Text(
-                  m.groupName,
-                  style: TextStyle(fontSize: 12, color: colors.meta),
-                ),
+        _deletable(
+          id: 'message:${m.id}',
+          remove: () => groupStore.deleteNotification(m),
+          child: ListTile(
+            title: Text(m.body),
+            subtitle: m.groupName.isEmpty
+                ? null
+                : Text(
+                    m.groupName,
+                    style: TextStyle(fontSize: 12, color: colors.meta),
+                  ),
+          ),
         ),
     ];
     return Scaffold(

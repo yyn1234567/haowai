@@ -10,6 +10,12 @@ class _FakeGroupsApi extends Api {
   Map<String, dynamic> groupsRaw = const {};
   bool failClear = false;
   int clearCalls = 0;
+  final deleted = <String>[];
+
+  @override
+  Future<void> deleteMessage(String kind, String id) async {
+    deleted.add('$kind:$id');
+  }
 
   @override
   Future<Map<String, dynamic>> groups() async => groupsRaw;
@@ -203,5 +209,48 @@ void main() {
 
     await expectLater(store.clearMessages(), throwsA(isA<ApiException>()));
     expect(store.messages, hasLength(1));
+  });
+
+  test('逐条移除待处理项不改变群组关系，缓存更新且新版本可替换旧版本', () async {
+    final api = _FakeGroupsApi();
+    final store = GroupStore(api);
+    store.applyRaw({
+      'groups': [
+        {'id': 'mine', 'name': '群一'},
+      ],
+      'discover': [
+        {'id': 'other', 'name': '群二', 'invited': true},
+      ],
+      'invites': [
+        {'group_id': 'other', 'created_at': 8},
+      ],
+      'incoming': [
+        {'group_id': 'mine', 'member_id': 'a', 'created_at': 10},
+        {'group_id': 'mine', 'member_id': 'b', 'created_at': 11},
+      ],
+      'pending': [
+        {'id': 'third', 'pending': true},
+      ],
+      'release': {'version': '2.2.2', 'notes': '上一版'},
+    });
+    expect(store.messageCount, 3);
+    await store.deleteInvite(store.invites.single);
+    await store.deleteIncoming(store.incoming.first);
+    await store.deletePending(store.pending.single);
+    expect(store.groups.single.id, 'mine');
+    expect(store.discover.single.invited, isTrue);
+    expect(store.messageCount, 1);
+    final restored = GroupStore(api);
+    await restored.loadCache();
+    expect(restored.incoming.single.memberId, 'b');
+    expect(restored.pending, isEmpty);
+    expect(restored.invites, isEmpty);
+    expect(restored.release?.version, '2.2.2');
+    restored.applyRaw({
+      'release': {'version': '2.3.0', 'notes': '新版本'},
+    });
+    expect(restored.release?.version, '2.3.0');
+    await restored.deleteRelease('2.2.2');
+    expect(restored.release?.version, '2.3.0');
   });
 }

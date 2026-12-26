@@ -97,6 +97,25 @@ class AttachmentStore {
       final dir = await _dir();
       await for (final entry in dir.list(followLinks: false)) {
         if (_picking || !identical(keep, _keep)) return;
+        if (entry is Directory &&
+            entry.uri.pathSegments.where((s) => s.isNotEmpty).last ==
+                'preview') {
+          await for (final preview in entry.list(followLinks: false)) {
+            if (_picking || !identical(keep, _keep)) return;
+            if (preview is! File) continue;
+            final id = preview.uri.pathSegments.last.split('.').first;
+            if (!_fileId.hasMatch(id) ||
+                keep.contains(id) ||
+                _drafts.values.any((ids) => ids.contains(id))) {
+              continue;
+            }
+            try {
+              await preview.delete();
+            } on FileSystemException {
+              continue;
+            }
+          }
+        }
         if (entry is! File) continue;
         final name = entry.uri.pathSegments.last;
         final id = name.split('.').first;
@@ -123,6 +142,12 @@ class AttachmentStore {
         'dir': (await _dir()).path,
         'max': remaining,
       });
+      if (Platform.isWindows &&
+          result != null &&
+          result.isNotEmpty &&
+          result.first is String) {
+        return await _importWindowsFiles(result.cast<String>(), remaining);
+      }
       return [
         for (final raw in result ?? [])
           Attachment.fromJson(Map<String, dynamic>.from(raw as Map)),
@@ -131,6 +156,37 @@ class AttachmentStore {
       _picking = false;
       _schedule();
     }
+  }
+
+  Future<List<Attachment>> _importWindowsFiles(
+    List<String> paths,
+    int remaining,
+  ) async {
+    if (paths.length > remaining) throw ApiException('最多可再选择 $remaining 个附件');
+    final selected = <String, Attachment>{};
+    final directory = await _dir();
+    for (final path in paths) {
+      final source = File(path);
+      final size = await source.length();
+      if (size > maxAttachmentBytes) throw ApiException('单个附件不能超过 25 MB');
+      if (size == 0) throw ApiException('附件不能为空');
+      final temp = File('${directory.path}/pick.tmp');
+      try {
+        await source.openRead(0, size).pipe(temp.openWrite());
+        if (await temp.length() != size) throw ApiException('附件读取失败');
+        final id = (await sha256.bind(temp.openRead()).first).toString();
+        final item = Attachment(
+          id: id,
+          name: source.uri.pathSegments.last,
+          size: size,
+        );
+        if (!await cached(item)) await temp.rename((await _local(item)).path);
+        selected.putIfAbsent(id, () => item);
+      } finally {
+        if (await temp.exists()) await temp.delete();
+      }
+    }
+    return selected.values.toList();
   }
 
   Future<HttpClientResponse> _request(

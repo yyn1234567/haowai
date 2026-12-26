@@ -325,6 +325,7 @@ class GroupStore extends ChangeNotifier {
   List<JoinRequestItem> _incoming = const [];
   List<IncomingInvite> _invites = const [];
   List<MemberMessage> _messages = const [];
+  ({String version, String notes, int createdAt})? _release;
   int _groupLimit = 1;
   int _ownedGroups = 0;
   bool _publicBlocked = false;
@@ -347,6 +348,7 @@ class GroupStore extends ChangeNotifier {
   List<JoinRequestItem> get incoming => _incoming;
   List<IncomingInvite> get invites => _invites;
   List<MemberMessage> get messages => _messages;
+  ({String version, String notes, int createdAt})? get release => _release;
   bool get publicBlocked => _publicBlocked;
   bool get loaded => _loaded;
   String? get error => _error;
@@ -459,6 +461,13 @@ class GroupStore extends ChangeNotifier {
     }
   }
 
+  Future<void> applySession(Map<String, dynamic> raw) async {
+    _generation++;
+    _error = null;
+    applyRaw(raw, network: true);
+    await _saveCache();
+  }
+
   // 登录接口已经带回群组数据时直接套用，省一次请求
   bool applyRaw(
     Map<String, dynamic> raw, {
@@ -473,6 +482,17 @@ class GroupStore extends ChangeNotifier {
     final incoming = (raw['incoming'] as List?) ?? const [];
     final invites = (raw['invites'] as List?) ?? const [];
     final messages = (raw['messages'] as List?) ?? const [];
+    final release = raw['release'];
+    _release = switch (release) {
+      {'version': String version, 'notes': String notes}
+          when version.isNotEmpty && notes.isNotEmpty =>
+        (
+          version: version,
+          notes: notes,
+          createdAt: (release['created_at'] as num?)?.toInt() ?? 0,
+        ),
+      _ => null,
+    };
     _groups = groups
         .whereType<Map>()
         .map((e) => GroupInfo.fromJson(Map<String, dynamic>.from(e)))
@@ -595,6 +615,67 @@ class GroupStore extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> _deleteMessage(
+    String kind,
+    String id,
+    VoidCallback apply,
+  ) async {
+    final member = accountStore.memberId;
+    await _client.deleteMessage(kind, id);
+    if (member != accountStore.memberId) return;
+    _generation++;
+    apply();
+    notifyListeners();
+    await _saveCache();
+  }
+
+  Future<void> deleteRelease(String version) =>
+      _deleteMessage('release', version, () {
+        if (_release?.version == version) _release = null;
+      });
+
+  Future<void> deleteNotification(MemberMessage message) =>
+      _deleteMessage('message', message.id.toString(), () {
+        _messages = _messages
+            .where((m) => m.id != message.id)
+            .toList(growable: false);
+      });
+
+  Future<void> deleteInvite(IncomingInvite invite) => _deleteMessage(
+    'invite',
+    '${invite.groupId}:${invite.createdAt}',
+    () {
+      _invites = _invites
+          .where(
+            (i) =>
+                i.groupId != invite.groupId || i.createdAt != invite.createdAt,
+          )
+          .toList(growable: false);
+    },
+  );
+
+  Future<void> deleteIncoming(JoinRequestItem request) => _deleteMessage(
+    'incoming',
+    '${request.groupId}:${request.memberId}:${request.createdAt}',
+    () {
+      _incoming = _incoming
+          .where(
+            (r) =>
+                r.groupId != request.groupId ||
+                r.memberId != request.memberId ||
+                r.createdAt != request.createdAt,
+          )
+          .toList(growable: false);
+    },
+  );
+
+  Future<void> deletePending(GroupInfo group) =>
+      _deleteMessage('pending', group.id, () {
+        _pending = _pending
+            .where((g) => g.id != group.id)
+            .toList(growable: false);
+      });
+
   Future<void> clearMessages() async {
     await _client.clearMessages();
     _generation++;
@@ -675,6 +756,7 @@ class GroupStore extends ChangeNotifier {
     _incoming = const [];
     _invites = const [];
     _messages = const [];
+    _release = null;
     _groupLimit = 1;
     _ownedGroups = 0;
     _publicBlocked = false;
@@ -709,6 +791,12 @@ class GroupStore extends ChangeNotifier {
     'incoming': _incoming.map((e) => e.toJson()).toList(),
     'invites': _invites.map((e) => e.toJson()).toList(),
     'messages': _messages.map((e) => e.toJson()).toList(),
+    if (_release case final release?)
+      'release': {
+        'version': release.version,
+        'notes': release.notes,
+        'created_at': release.createdAt,
+      },
     'group_limit': _groupLimit,
     'owned_groups': _ownedGroups,
     'public_blocked': _publicBlocked,

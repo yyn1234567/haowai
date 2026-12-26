@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter, PathMetric;
 
@@ -24,6 +25,7 @@ import 'model.dart';
 import 'native.dart';
 import 'popup_flow.dart';
 import 'popup_inbox.dart';
+import 'popup_settings.dart';
 import 'preview_page.dart';
 import 'profile_page.dart';
 import 'reminder.dart';
@@ -59,7 +61,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   int _lastServerNow = 0;
 
   // 本机版本号
-  String _version = '2.2.2';
+  String _version = '2.3.0';
   String? _skippedVersion;
   bool _checkingUpdate = false;
   bool _booted = false;
@@ -87,6 +89,42 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   int _lastCalendarError = 0;
   late final _scheduler = SyncScheduler(_runSync);
   bool _creating = false;
+  bool _started = false;
+  bool _showing = false;
+  Future<void> _pending() async {
+    if (_showing || !mounted || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    _showing = true;
+    try {
+      await PopupFlow(api: _api, device: boardStore.deviceId).showPending(
+        context,
+        items: popupInbox.loaded ? popupInbox.allItems : null,
+      );
+    } finally {
+      _showing = false;
+    }
+  }
+
+  Set<String> _desktopItems() => {
+    for (final p in popupInbox.allItems)
+      if (!p.read && (p.important || popupSettings.showNormal)) 'p:${p.id}',
+    for (final m in groupStore.messages)
+      if (!m.read) 'm:${m.id}',
+    for (final i in groupStore.invites) 'i:${i.groupId}',
+    for (final c in syncEngine.cloudItems)
+      if (!hiddenStore.contains(c.id)) 'c:${c.id}:${c.changeTime}',
+  };
+  Future<void> _desktopRefresh(Set<String> previous) async {
+    await popupInbox.load(force: true);
+    if (!mounted || !_started) return;
+    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      await _pending();
+    } else {
+      final count = _desktopItems().difference(previous).length;
+      if (count > 0) await Native.notify('号外', '收到 $count 条新消息');
+    }
+  }
 
   // 第一次打开 App 的标题引导
   bool _guide =
@@ -112,7 +150,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final resumed = state == AppLifecycleState.resumed;
-    _scheduler.setForeground(resumed);
+    _scheduler.setForeground(Platform.isWindows || resumed);
     if (resumed && _booted) {
       unawaited(_recheckPermission());
       unawaited(_scheduler.request(silent: true));
@@ -376,18 +414,16 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       unawaited(_checkCalendarPermission(calendarGranted));
       return;
     }
-    // 老账号升级后补绑当前手机
-    unawaited(_bindDevice());
+    final binding = _bindDevice();
     // 第一次同步显示「同步中」
     await _sync();
-    if (!mounted) return;
+    final valid = await binding;
+    if (!mounted || !valid) return;
     unawaited(_checkCalendarPermission(calendarGranted));
     await popupInbox.load();
     if (!mounted) return;
-    await PopupFlow(api: _api, device: boardStore.deviceId).showPending(
-      context,
-      items: popupInbox.loaded ? popupInbox.allItems : null,
-    );
+    await _pending();
+    _started = true;
     await _checkUpdate();
   }
 
@@ -460,6 +496,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       _setStatus(AppStatus.offline, autoClear: false);
       return true;
     }
+    final before = Platform.isWindows && _started ? _desktopItems() : null;
     final was = _status.value;
     if (!silent) _setStatus(AppStatus.connecting, autoClear: false);
     await syncEngine.sync();
@@ -476,7 +513,11 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     _showApprovedToasts();
     _scheduleCalendarSync();
     unawaited(popupReads.flush(_api, boardStore.deviceId));
-    unawaited(popupInbox.load(force: true));
+    if (before != null) {
+      unawaited(_desktopRefresh(before));
+    } else {
+      unawaited(popupInbox.load(force: true));
+    }
     setState(() {});
     if (syncEngine.error != null) {
       _setStatus(
@@ -628,15 +669,30 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _bindDevice() async {
-    if (!accountStore.online) return;
-    var device = await Native.deviceId();
-    if (device.isEmpty) device = boardStore.deviceId;
+  Future<bool> _bindDevice() async {
+    final previous = accountStore.account;
+    if (!accountStore.online) return false;
+    final device = await accountDevice();
     try {
       await _api.bindDevice(device);
     } on ApiException catch (e) {
+      if (mounted &&
+          previous == accountStore.account &&
+          e.status == 401 &&
+          e.message == '请重新登录') {
+        await accountStore.enterOffline();
+        groupStore.reset();
+        await popupInbox.load();
+        if (mounted) {
+          _setStatus(AppStatus.offline, autoClear: false);
+          setState(() => _tab = 0);
+          _snack(e.message);
+        }
+        return false;
+      }
       if (mounted && !isConnectionFailure(e.message)) _snack(e.message);
     } catch (_) {}
+    return accountStore.online;
   }
 
   Future<void> _dismissGuide() async {
@@ -833,7 +889,23 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     final online = accountStore.online;
     final cloudItems = syncEngine.cloudItems;
     final tab = online ? _tab : 0;
-    return Stack(
+    final wide =
+        Platform.isWindows && online && MediaQuery.sizeOf(context).width >= 900;
+    final cloud = online
+        ? _loading
+              ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+              : CloudPage(
+                  items: cloudItems,
+                  nowSec: _nowSec,
+                  onRefresh: () => _sync(),
+                  onOpen: _openCloudPreview,
+                  hiddenIds: hiddenStore.ids,
+                  groupNameOf: groupStore.nameOf,
+                  conflicts: boardStore.conflicts,
+                  onClearConflicts: () => boardStore.clearConflicts(),
+                )
+        : const SizedBox.shrink();
+    final home = Stack(
       children: [
         Scaffold(
           appBar: AppBar(
@@ -854,6 +926,23 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
               ),
             ),
             actions: [
+              if (Platform.isWindows) ...[
+                if (online)
+                  IconButton(
+                    tooltip: '同步 (F5)',
+                    onPressed: _sync,
+                    icon: const Icon(Icons.refresh),
+                  ),
+                IconButton(
+                  tooltip: online ? '个人中心' : '设置',
+                  onPressed: _openTitle,
+                  icon: Icon(
+                    online
+                        ? Icons.account_circle_outlined
+                        : Icons.settings_outlined,
+                  ),
+                ),
+              ],
               ValueListenableBuilder<AppStatus>(
                 valueListenable: _status,
                 builder: (_, status, _) => _StatusBadge(
@@ -863,7 +952,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
               ),
               const SizedBox(width: AppSpace.m),
             ],
-            bottom: online
+            bottom: online && !wide
                 ? _HomeTabs(
                     tab: tab,
                     cloudCount: cloudItems
@@ -873,30 +962,56 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
                   )
                 : null,
           ),
-          body: IndexedStack(
-            index: tab,
-            children: [
-              _buildMine(),
-              if (online)
-                _loading
-                    ? const Center(
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : CloudPage(
-                        items: cloudItems,
-                        nowSec: _nowSec,
-                        onRefresh: () => _sync(),
-                        onOpen: _openCloudPreview,
-                        hiddenIds: hiddenStore.ids,
-                        groupNameOf: groupStore.nameOf,
-                        conflicts: boardStore.conflicts,
-                        onClearConflicts: () => boardStore.clearConflicts(),
-                      )
-              else
-                const SizedBox.shrink(),
-            ],
-          ),
-          floatingActionButton: tab == 0
+          body: wide
+              ? Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        children: [
+                          ListTile(
+                            title: const Text('我的'),
+                            trailing: IconButton(
+                              tooltip: '新建 (Ctrl+N)',
+                              onPressed: () => _openEditor(),
+                              icon: const Icon(Icons.add),
+                            ),
+                          ),
+                          Expanded(child: _buildMine()),
+                        ],
+                      ),
+                    ),
+                    const VerticalDivider(width: 1),
+                    Expanded(
+                      child: Column(
+                        children: [
+                          ListTile(
+                            title: Text(
+                              '云端  ${cloudItems.where((e) => !hiddenStore.contains(e.id)).length}',
+                            ),
+                            trailing: IconButton(
+                              tooltip: '隐藏',
+                              onPressed: _openHidden,
+                              icon: const Icon(Icons.visibility_off_outlined),
+                            ),
+                          ),
+                          Expanded(
+                            child: PrimaryScrollController.none(child: cloud),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                )
+              : IndexedStack(
+                  index: tab,
+                  children: [
+                    _buildMine(),
+                    if (online) cloud else const SizedBox.shrink(),
+                  ],
+                ),
+          floatingActionButton: wide
+              ? null
+              : tab == 0
               ? Padding(
                   padding: const EdgeInsets.only(right: 6, bottom: 8),
                   child: FloatingActionButton(
@@ -932,6 +1047,17 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
         ),
         if (_guide) _buildGuide(context),
       ],
+    );
+    if (!Platform.isWindows) return home;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyN, control: true): () =>
+            _openEditor(),
+        if (online) const SingleActivator(LogicalKeyboardKey.f5): _sync,
+        const SingleActivator(LogicalKeyboardKey.comma, control: true):
+            _openTitle,
+      },
+      child: Focus(autofocus: true, child: home),
     );
   }
 
@@ -1080,8 +1206,32 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
         itemCount: display.length,
         itemBuilder: (context, i) {
           final b = display[i];
-          return KeyedSubtree(
+          return GestureDetector(
             key: ValueKey(b.id),
+            onSecondaryTapUp: !Platform.isWindows
+                ? null
+                : (details) async {
+                    final point = details.globalPosition;
+                    final overlay =
+                        Overlay.of(context).context.findRenderObject()
+                            as RenderBox;
+                    final action = await showMenu<String>(
+                      context: context,
+                      position: RelativeRect.fromRect(
+                        overlay.globalToLocal(point) & Size.zero,
+                        Offset.zero & overlay.size,
+                      ),
+                      items: const [
+                        PopupMenuItem(value: 'open', child: Text('查看')),
+                        PopupMenuItem(value: 'copy', child: Text('复制正文')),
+                      ],
+                    );
+                    if (!mounted) return;
+                    if (action == 'open') await _openPreview(b);
+                    if (action == 'copy') {
+                      await Clipboard.setData(ClipboardData(text: b.body));
+                    }
+                  },
             child: _BlockItem(
               block: b,
               phase: b.phaseAt(now),

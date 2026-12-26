@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -56,6 +57,45 @@ class _SettingsPageState extends State<SettingsPage>
     with WidgetsBindingObserver {
   bool _busy = false;
   bool? _calendarOn;
+  bool? _tray;
+  Future<void> _pairCode() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final data = await widget.api.createPairCode(await accountDevice());
+      final expires = DateTime.fromMillisecondsSinceEpoch(
+        (data['expires_at'] as int) * 1000,
+      );
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(Platform.isWindows ? '配对手机' : '配对电脑'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SelectableText(
+                data['code'] as String,
+                style: const TextStyle(fontSize: 28, letterSpacing: 4),
+              ),
+              const SizedBox(height: 12),
+              Text('有效期至 ${DateFormat('HH:mm:ss').format(expires)}'),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (mounted) _snack(e is ApiException ? e.message : '生成配对码失败');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   bool get _online => accountStore.online;
 
@@ -68,6 +108,11 @@ class _SettingsPageState extends State<SettingsPage>
     reminderStore.addListener(_refresh);
     accountStore.addListener(_refresh);
     _loadCalendarPermission();
+    if (Platform.isWindows) {
+      Native.closeToTray().then((v) {
+        if (mounted) setState(() => _tray = v);
+      });
+    }
   }
 
   @override
@@ -287,6 +332,10 @@ class _SettingsPageState extends State<SettingsPage>
         context: context,
         builder: (_) => ExportDialog(
           blocks: candidates,
+          localOnly: {
+            for (final b in candidates)
+              if (boardStore.entryOf(b.id)?.localOnly == true) b.id,
+          },
           now: now.millisecondsSinceEpoch ~/ 1000,
         ),
       );
@@ -412,6 +461,23 @@ class _SettingsPageState extends State<SettingsPage>
                     trailing: const Icon(Icons.chevron_right, size: 18),
                     onTap: _onJoin,
                   ),
+                if (_online)
+                  _actionTile(
+                    Platform.isWindows ? '配对手机' : '配对电脑',
+                    Icons.chevron_right,
+                    _busy ? null : _pairCode,
+                  ),
+                if (Platform.isWindows)
+                  SwitchListTile(
+                    title: const Text('关闭窗口时最小化到托盘'),
+                    value: _tray ?? false,
+                    onChanged: _tray == null
+                        ? null
+                        : (v) async {
+                            await Native.setCloseToTray(v);
+                            if (mounted) setState(() => _tray = v);
+                          },
+                  ),
                 const SectionHeader('显示'),
                 _valueTile(
                   '正文显示',
@@ -496,8 +562,14 @@ class _SettingsPageState extends State<SettingsPage>
 }
 
 class ExportDialog extends StatefulWidget {
-  const ExportDialog({super.key, required this.blocks, required this.now});
+  const ExportDialog({
+    super.key,
+    required this.blocks,
+    this.localOnly = const {},
+    required this.now,
+  });
   final List<Block> blocks;
+  final Set<String> localOnly;
   final int now;
   @override
   State<ExportDialog> createState() => _ExportDialogState();
@@ -506,7 +578,9 @@ class ExportDialog extends StatefulWidget {
 class _ExportDialogState extends State<ExportDialog> {
   late final selected = {
     for (final b in widget.blocks)
-      if (b.phaseAt(widget.now) != BlockPhase.expired) b,
+      if (!widget.localOnly.contains(b.id) &&
+          b.phaseAt(widget.now) != BlockPhase.expired)
+        b,
   };
   void finish(bool copy) => Navigator.pop(context, (
     copy: copy,

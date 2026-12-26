@@ -448,7 +448,9 @@ class BoardStore extends ChangeNotifier {
     if (_fileOverride != null) {
       _file = _fileOverride;
     } else {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await (Platform.isWindows
+          ? getApplicationSupportDirectory()
+          : getApplicationDocumentsDirectory());
       _file = File('${dir.path}${Platform.pathSeparator}board.json');
     }
     _bak = File('${_file!.path}.bak');

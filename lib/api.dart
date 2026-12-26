@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -143,6 +144,7 @@ class PopupItem {
     required this.kind,
     required this.createdAt,
     this.read = false,
+    this.saved = false,
   });
 
   final String id;
@@ -152,6 +154,7 @@ class PopupItem {
   final String kind;
   final int createdAt;
   final bool read;
+  final bool saved;
 
   bool get important => kind != 'normal';
 
@@ -162,17 +165,19 @@ class PopupItem {
       other.body == body &&
       other.kind == kind &&
       other.createdAt == createdAt &&
-      other.read == read;
+      other.read == read &&
+      other.saved == saved;
 
   @override
-  int get hashCode => Object.hash(id, body, kind, createdAt, read);
+  int get hashCode => Object.hash(id, body, kind, createdAt, read, saved);
 
-  PopupItem markedRead() => PopupItem(
+  PopupItem markedRead({bool? saved}) => PopupItem(
     id: id,
     body: body,
     kind: kind,
     createdAt: createdAt,
     read: true,
+    saved: saved ?? this.saved,
   );
 
   factory PopupItem.fromJson(Map<String, dynamic> j) => PopupItem(
@@ -181,6 +186,7 @@ class PopupItem {
     kind: (j['kind'] as String?) ?? 'important',
     createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
     read: (j['read'] as bool?) ?? false,
+    saved: j['saved'] == true,
   );
 }
 
@@ -294,6 +300,33 @@ class Api {
 
   // ---------- 登录 / 群组 ----------
 
+  static String get _platform => Platform.isWindows ? 'windows' : 'android';
+
+  Future<Map<String, dynamic>> _pairRequest(
+    String endpoint,
+    String device, {
+    String? code,
+  }) async {
+    return _map(
+      await _send(
+        () => _client.post(
+          _u('/api/account/$endpoint'),
+          headers: _headers(json: true),
+          body: jsonEncode({
+            'platform': _platform,
+            'device': device,
+            'code': ?code,
+          }),
+        ),
+      ),
+    );
+  }
+
+  Future<Map<String, dynamic>> createPairCode(String device) =>
+      _pairRequest('pair-code', device);
+  Future<Map<String, dynamic>> pairDevice(String device, String code) =>
+      _pairRequest('pair', device, code: code);
+
   // 登录；返回 token 和群组列表
   Future<Map<String, dynamic>> session({
     required String name,
@@ -307,6 +340,7 @@ class Api {
         body: jsonEncode({
           'name': name,
           'nickname': nickname,
+          'platform': _platform,
           'device': device,
         }),
       ),
@@ -320,7 +354,7 @@ class Api {
       () => _client.post(
         _u('/api/account/device'),
         headers: _headers(json: true),
-        body: jsonEncode({'device': device}),
+        body: jsonEncode({'device': device, 'platform': _platform}),
       ),
     );
     final data = _body(r);
@@ -410,6 +444,17 @@ class Api {
     );
     final data = _body(r);
     if (!_ok(r)) _fail(r, data);
+  }
+
+  Future<void> deleteMessage(String kind, String id) async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/messages/delete'),
+        headers: _headers(json: true),
+        body: jsonEncode({'kind': kind, 'id': id}),
+      ),
+    );
+    if (!_ok(r)) _fail(r, _body(r));
   }
 
   Future<void> clearMessages() async {
@@ -627,7 +672,17 @@ class Api {
         .toList(growable: false);
   }
 
-  // 上报已读；服务端按设备去重
+  Future<void> savePopup(String id, {required String device}) async {
+    final r = await _send(
+      () => _client.post(
+        _u('/api/popups/$id/save'),
+        headers: _headers(json: true),
+        body: jsonEncode({'device': device}),
+      ),
+    );
+    if (!_ok(r)) _fail(r, _body(r));
+  }
+
   Future<void> markPopupRead(String id, {required String device}) async {
     final r = await _send(
       () => _client.post(

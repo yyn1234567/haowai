@@ -58,16 +58,17 @@ class UpdateFlow {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('稍后'),
+            child: Text(Platform.isWindows ? '关闭' : '稍后'),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.of(ctx).primaryButton,
-              foregroundColor: AppColors.of(ctx).primaryButtonFg,
+          if (!Platform.isWindows)
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.of(ctx).primaryButton,
+                foregroundColor: AppColors.of(ctx).primaryButtonFg,
+              ),
+              child: const Text('立即更新'),
             ),
-            child: const Text('立即更新'),
-          ),
         ],
       ),
     );

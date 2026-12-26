@@ -1,13 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'account.dart';
 import 'api.dart';
-import 'board_store.dart';
 import 'groups.dart';
 import 'list_page.dart';
-import 'native.dart';
 import 'theme.dart';
 import 'ui.dart';
 
@@ -51,6 +50,27 @@ class _OnboardingPageState extends State<OnboardingPage> {
     super.dispose();
   }
 
+  Future<void> _pair() async {
+    if (_busy) return;
+    final code = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        return _PairDialog();
+      },
+    );
+    if (!mounted || code == null) return;
+    setState(() => _busy = true);
+    try {
+      final raw = await appApi.pairDevice(await accountDevice(), code);
+      await _applyLogin(raw, '');
+      if (mounted) _enterMain();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _snack(e is ApiException ? e.message : '$e');
+    }
+  }
+
   Future<void> _next() async {
     final name = _name.text.trim();
     final nickname = _nickname.text.trim();
@@ -65,8 +85,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      var device = await Native.deviceId();
-      if (device.isEmpty) device = boardStore.deviceId;
+      final device = await accountDevice();
       final raw = await appApi.session(
         name: name,
         nickname: nickname,
@@ -78,7 +97,9 @@ class _OnboardingPageState extends State<OnboardingPage> {
       if (!mounted) return;
       setState(() => _busy = false);
       final code = e.data?['code'];
-      if (code == 'device') {
+      if (code == 'pair') {
+        await _pair();
+      } else if (code == 'device') {
         await _showAccountTaken();
       } else if (code == 'nickname') {
         final old = (e.data?['old_username'] as String?) ?? '';
@@ -110,7 +131,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
       token: token,
     );
     await accountStore.signIn(account);
-    groupStore.applyRaw(raw);
+    await groupStore.applySession(raw);
   }
 
   Future<void> _goSecond() async {
@@ -183,8 +204,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
     }
     setState(() => _busy = true);
     try {
-      var device = await Native.deviceId();
-      if (device.isEmpty) device = boardStore.deviceId;
+      final device = await accountDevice();
       // 先用旧昵称登录，再把昵称改成新的
       final raw = await appApi.session(
         name: name,
@@ -408,6 +428,10 @@ class _OnboardingPageState extends State<OnboardingPage> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Text('继续'),
+              ),
+              TextButton(
+                onPressed: _busy ? null : _pair,
+                child: const Text('配对码登录'),
               ),
             ],
           ),
@@ -633,6 +657,43 @@ class _OnboardingPageState extends State<OnboardingPage> {
               onPressed: _action.isEmpty ? () => _joinInvited(g) : null,
               child: const Text('加入'),
             ),
+    );
+  }
+}
+
+class _PairDialog extends StatefulWidget {
+  @override
+  State<_PairDialog> createState() => _PairDialogState();
+}
+
+class _PairDialogState extends State<_PairDialog> {
+  String code = '';
+  @override
+  Widget build(BuildContext context) {
+    void submit() {
+      if (code.length == 8) Navigator.pop(context, code);
+    }
+
+    return AlertDialog(
+      title: const Text('配对码登录'),
+      content: TextField(
+        autofocus: true,
+        keyboardType: TextInputType.number,
+        maxLength: 8,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        onChanged: (value) => setState(() => code = value),
+        onSubmitted: (_) => submit(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: code.length == 8 ? submit : null,
+          child: const Text('登录'),
+        ),
+      ],
     );
   }
 }

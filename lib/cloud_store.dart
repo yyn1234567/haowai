@@ -146,7 +146,9 @@ class CloudStore extends ChangeNotifier {
     if (_override != null) {
       _file = _override;
     } else {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await (Platform.isWindows
+          ? getApplicationSupportDirectory()
+          : getApplicationDocumentsDirectory());
       _file = File('${dir.path}${Platform.pathSeparator}cloud.json');
     }
     _tmp = File('${_file!.path}.tmp');

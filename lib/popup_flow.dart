@@ -105,55 +105,94 @@ class ImportantBadge extends StatelessWidget {
 }
 
 // 启动弹窗和消息中心共用同一个弹窗
-Future<void> showPopupDialog(BuildContext context, PopupItem item) {
+Future<void> showPopupDialog(
+  BuildContext context,
+  PopupItem item, {
+  Future<void> Function()? onFavorite,
+}) {
+  bool saving = false;
+  bool saved = false;
+  String? error;
   return showDialog<void>(
     context: context,
     barrierDismissible: !item.important,
-    builder: (ctx) {
-      final colors = AppColors.of(ctx);
-      return PopScope(
-        canPop: !item.important,
-        child: AlertDialog(
-          titlePadding: EdgeInsets.zero,
-          contentPadding: EdgeInsets.fromLTRB(
-            24,
-            item.important ? 18 : 26,
-            24,
-            6,
-          ),
-          actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 360),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (item.important) ...[
-                    const ImportantBadge(),
-                    const SizedBox(height: 10),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) {
+        final colors = AppColors.of(ctx);
+        return PopScope(
+          canPop: !item.important && !saving,
+          child: AlertDialog(
+            titlePadding: EdgeInsets.zero,
+            contentPadding: EdgeInsets.fromLTRB(
+              24,
+              item.important ? 18 : 26,
+              24,
+              6,
+            ),
+            actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 360),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (item.important) ...[
+                      const ImportantBadge(),
+                      const SizedBox(height: 10),
+                    ],
+                    Text(
+                      item.body,
+                      style: const TextStyle(fontSize: 15, height: 1.65),
+                    ),
+                    if (error != null)
+                      Text(
+                        error!,
+                        style: TextStyle(
+                          color: Theme.of(ctx).colorScheme.error,
+                        ),
+                      ),
                   ],
-                  Text(
-                    item.body,
-                    style: const TextStyle(fontSize: 15, height: 1.65),
+                ),
+              ),
+            ),
+            actions: [
+              if (onFavorite != null)
+                TextButton.icon(
+                  onPressed: saving || saved
+                      ? null
+                      : () async {
+                          setState(() {
+                            saving = true;
+                            error = null;
+                          });
+                          try {
+                            await onFavorite();
+                            if (ctx.mounted) setState(() => saved = true);
+                          } catch (e) {
+                            if (ctx.mounted) setState(() => error = '$e');
+                          } finally {
+                            if (ctx.mounted) setState(() => saving = false);
+                          }
+                        },
+                  icon: Icon(
+                    saved ? Icons.star_rounded : Icons.star_border_rounded,
                   ),
-                ],
+                  label: Text(saved ? '已收藏' : '收藏'),
+                ),
+              FilledButton(
+                onPressed: saving ? null : () => Navigator.pop(ctx),
+                style: FilledButton.styleFrom(
+                  backgroundColor: colors.primaryButton,
+                  foregroundColor: colors.primaryButtonFg,
+                ),
+                child: const Text('确定'),
               ),
-            ),
+            ],
           ),
-          actions: [
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx),
-              style: FilledButton.styleFrom(
-                backgroundColor: colors.primaryButton,
-                foregroundColor: colors.primaryButtonFg,
-              ),
-              child: const Text('确定'),
-            ),
-          ],
-        ),
-      );
-    },
+        );
+      },
+    ),
   );
 }
 
@@ -161,6 +200,10 @@ Future<void> recordPopupRead(PopupItem item, {Api? api, String? device}) async {
   await popupReads.load();
   await popupReads.markRead(item.id);
   popupInbox.applyRead(item.id);
+  if (item.saved) {
+    await popupReads.ack(item.id);
+    return;
+  }
   if (popupReads.isAcked(item.id)) return;
   try {
     await (api ?? appApi).markPopupRead(
@@ -195,14 +238,22 @@ class PopupFlow {
         pending.where((e) => e.important && !e.read).toList(growable: false)
           ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
     final normal =
-        pending.where((e) => !e.important && !e.read).toList(growable: false)
+        pending
+            .where((e) => !e.important && !e.read && !e.saved)
+            .toList(growable: false)
           ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
     final ordered = [...important, ...normal];
     for (final item in ordered) {
       if (!item.important && !popupSettings.showNormal) continue;
       if (!context.mounted) return;
       if (popupReads.isRead(item.id)) continue;
-      await showPopupDialog(context, item);
+      await showPopupDialog(
+        context,
+        item,
+        onFavorite: item.important
+            ? null
+            : () => popupInbox.favorite(item, api, device),
+      );
       await recordPopupRead(item, api: api, device: device);
     }
   }

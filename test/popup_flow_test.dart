@@ -13,6 +13,14 @@ class _FakePopupApi extends Api {
 
   List<PopupItem> items = const [];
   final List<String> readIds = [];
+  final List<String> savedIds = [];
+  bool failSave = false;
+
+  @override
+  Future<void> savePopup(String id, {required String device}) async {
+    if (failSave) throw ApiException('收藏失败');
+    savedIds.add(id);
+  }
 
   @override
   Future<List<PopupItem>> popups({
@@ -145,5 +153,29 @@ void main() {
     expect(popupReads.isRead('p-normal'), isTrue);
     expect(api.readIds, ['p-normal']);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('普通弹窗可重试收藏，收藏后进入消息，不重复提交', (tester) async {
+    final api = _FakePopupApi()
+      ..items = [_popup('p', '普通公告', 200, kind: 'normal')]
+      ..failSave = true;
+    await _openPending(tester, api);
+    expect(popupInbox.items, isEmpty);
+    await tester.tap(find.text('收藏'));
+    await tester.pumpAndSettle();
+    expect(find.text('收藏失败'), findsOneWidget);
+    expect(popupInbox.items, isEmpty);
+    api.failSave = false;
+    await tester.tap(find.text('收藏'));
+    await tester.pumpAndSettle();
+    expect(find.text('已收藏'), findsOneWidget);
+    expect(find.text('收藏失败'), findsNothing);
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    expect(api.savedIds, ['p']);
+    expect(api.readIds, isEmpty);
+    expect(popupInbox.items.single.saved, isTrue);
+    expect(popupInbox.items.single.important, isFalse);
+    expect(popupInbox.items.single.read, isTrue);
   });
 }

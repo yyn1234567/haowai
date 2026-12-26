@@ -11,6 +11,14 @@ class _FakePopupApi extends Api {
   List<PopupItem> items = const [];
   bool failPopups = false;
   bool failRead = false;
+  bool failDelete = false;
+
+  @override
+  Future<void> deleteMessage(String kind, String id) async {
+    if (failDelete) throw ApiException('删除失败');
+    items = items.where((p) => p.id != id).toList();
+  }
+
   int popupCalls = 0;
   bool? inboxFlag;
   String? deviceUsed;
@@ -190,5 +198,37 @@ void main() {
 
     await recordPopupRead(item, api: api, device: 'device-1');
     expect(api.readIds, ['p1', 'p1']);
+  });
+
+  test('多端收藏的普通弹窗与重要弹窗共存，单删后刷新不恢复', () async {
+    final api = _FakePopupApi()
+      ..items = [
+        _popup('p-normal', 50, kind: 'normal'),
+        PopupItem.fromJson({
+          'id': 'p-saved',
+          'kind': 'normal',
+          'saved': true,
+          'read': true,
+          'body': '收藏内容',
+          'created_at': 200,
+        }),
+        _popup('p-important', 100),
+      ];
+    final inbox = PopupInbox(api, () => 'device-2');
+    await inbox.load();
+    expect(inbox.items.map((p) => p.id), ['p-saved', 'p-important']);
+    expect(inbox.items.first.saved, isTrue);
+    expect(inbox.unreadCount, 1);
+    api.failDelete = true;
+    await expectLater(
+      inbox.delete(inbox.items.first),
+      throwsA(isA<ApiException>()),
+    );
+    expect(inbox.items, hasLength(2));
+    api.failDelete = false;
+    await inbox.delete(inbox.items.first);
+    expect(inbox.items.single.id, 'p-important');
+    await inbox.load(force: true);
+    expect(inbox.items.single.id, 'p-important');
   });
 }

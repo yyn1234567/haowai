@@ -4,6 +4,13 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'native.dart';
+import 'board_store.dart';
+
+Future<String> accountDevice() async {
+  final id = await Native.deviceId();
+  return id.isEmpty ? boardStore.deviceId : id;
+}
 
 // 当前登录的成员。token 由服务端签发
 class Account {
