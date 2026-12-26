@@ -61,7 +61,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   int _lastServerNow = 0;
 
   // 本机版本号
-  String _version = '2.3.0';
+  String _version = '2.3.1';
   String? _skippedVersion;
   bool _checkingUpdate = false;
   bool _booted = false;
@@ -132,7 +132,9 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   // 标题和 AppBar 各挂一个 key
   final GlobalKey _titleKey = GlobalKey();
-  bool _guideMeasured = false;
+  final _homeKey = GlobalKey();
+  Rect? _guideTitle;
+  bool? _lastPermission;
 
   @override
   void initState() {
@@ -210,6 +212,10 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   void _scheduleCalendarSync() {
     if (!boardStore.loaded || boardStore.readOnly) return;
     _calendarDebounce?.cancel();
+    if (isWindowsClient) {
+      unawaited(_syncReminders());
+      return;
+    }
     _calendarDebounce = Timer(const Duration(milliseconds: 500), () {
       unawaited(_syncReminders());
     });
@@ -246,12 +252,13 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   void _showCalendarError(CalendarSyncResult result) {
     if (!mounted) return;
     // 只有“开过又被关掉”才提示
+    if (result.code == -1) _lastPermission = false;
     if (result.code == -1 && !reminderStore.calendarEverGranted) return;
     final messenger = ScaffoldMessenger.of(context)..hideCurrentSnackBar();
     if (result.code == -1) {
       messenger.showSnackBar(
         SnackBar(
-          content: const Text('日历权限被关闭'),
+          content: Text(isWindowsClient ? '通知权限被关闭' : '日历权限被关闭'),
           duration: const Duration(seconds: 6),
           action: SnackBarAction(
             label: '前往开启',
@@ -288,8 +295,8 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       final go = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('日历权限已关闭'),
-          content: const Text('公告提醒需要日历权限，请前往设置开启'),
+          title: Text(isWindowsClient ? '通知权限已关闭' : '日历权限已关闭'),
+          content: isWindowsClient ? null : const Text('公告提醒需要日历权限，请前往设置开启'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -310,10 +317,11 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     if (!mounted) return;
     final granted = await Native.calendarPermission();
     if (!mounted) return;
-    if (granted) {
+    final changed = _lastPermission != granted;
+    _lastPermission = granted;
+    if (granted && (!isWindowsClient || changed)) {
       await reminderStore.markCalendarGranted();
       reminderStore.refresh();
-      _scheduleCalendarSync();
     }
   }
 
@@ -383,6 +391,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     if (!boardStore.loaded) await boardStore.load();
     if (!cloudStore.loaded) await cloudStore.load();
     final calendarGranted = await Native.calendarPermission();
+    _lastPermission = calendarGranted;
     if (calendarGranted) await reminderStore.markCalendarGranted();
     _reminderRev = reminderStore.calendarRevision;
     _refreshItems();
@@ -906,6 +915,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
                 )
         : const SizedBox.shrink();
     final home = Stack(
+      key: _homeKey,
       children: [
         Scaffold(
           appBar: AppBar(
@@ -926,23 +936,12 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
               ),
             ),
             actions: [
-              if (Platform.isWindows) ...[
-                if (online)
-                  IconButton(
-                    tooltip: '同步 (F5)',
-                    onPressed: _sync,
-                    icon: const Icon(Icons.refresh),
-                  ),
+              if (Platform.isWindows && online)
                 IconButton(
-                  tooltip: online ? '个人中心' : '设置',
-                  onPressed: _openTitle,
-                  icon: Icon(
-                    online
-                        ? Icons.account_circle_outlined
-                        : Icons.settings_outlined,
-                  ),
+                  tooltip: '同步 (F5)',
+                  onPressed: _sync,
+                  icon: const Icon(Icons.refresh),
                 ),
-              ],
               ValueListenableBuilder<AppStatus>(
                 valueListenable: _status,
                 builder: (_, status, _) => _StatusBadge(
@@ -1065,15 +1064,14 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   Widget _buildGuide(BuildContext context) {
     final colors = AppColors.of(context);
     final media = MediaQuery.of(context);
-    final titleBox = _titleKey.currentContext?.findRenderObject() as RenderBox?;
-    final titleRect = titleBox != null && titleBox.hasSize
-        ? titleBox.localToGlobal(Offset.zero) & titleBox.size
-        : Rect.fromLTWH(
-            media.padding.left + 20,
-            media.padding.top + 14,
-            60,
-            kToolbarHeight - 28,
-          );
+    final titleRect =
+        _guideTitle ??
+        Rect.fromLTWH(
+          media.padding.left + 20,
+          media.padding.top + 14,
+          60,
+          kToolbarHeight - 28,
+        );
     final labelLeft = math.min(
       media.size.width - 150,
       math.max(titleRect.right + 84, media.size.width * 0.3),
@@ -1083,9 +1081,13 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     final start = Offset(labelLeft - 10, labelTop + 9);
     final end = Offset(titleRect.right + 4, titleRect.bottom - 4);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_guideMeasured && mounted && _guide) {
-        setState(() => _guideMeasured = true);
-      }
+      if (!mounted || !_guide) return;
+      final title = _titleKey.currentContext?.findRenderObject();
+      final home = _homeKey.currentContext?.findRenderObject();
+      if (title is! RenderBox || !title.hasSize || home is! RenderBox) return;
+      final rect =
+          title.localToGlobal(Offset.zero, ancestor: home) & title.size;
+      if (rect != _guideTitle) setState(() => _guideTitle = rect);
     });
     return Positioned.fill(
       child: Stack(
@@ -1862,7 +1864,7 @@ class _GuideArrowPainter extends CustomPainter {
     final control = Offset(start.dx - 46, start.dy + 14);
     final path = Path()
       ..moveTo(start.dx, start.dy)
-      ..quadraticBezierTo(control.dx, control.dy, end.dx + 1, end.dy + 7);
+      ..quadraticBezierTo(control.dx, control.dy, end.dx, end.dy);
     final paint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -70,7 +69,7 @@ class _SettingsPageState extends State<SettingsPage>
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: Text(Platform.isWindows ? '配对手机' : '配对电脑'),
+          title: Text(isWindowsClient ? '配对手机' : '配对电脑'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -108,7 +107,7 @@ class _SettingsPageState extends State<SettingsPage>
     reminderStore.addListener(_refresh);
     accountStore.addListener(_refresh);
     _loadCalendarPermission();
-    if (Platform.isWindows) {
+    if (isWindowsClient) {
       Native.closeToTray().then((v) {
         if (mounted) setState(() => _tray = v);
       });
@@ -461,23 +460,6 @@ class _SettingsPageState extends State<SettingsPage>
                     trailing: const Icon(Icons.chevron_right, size: 18),
                     onTap: _onJoin,
                   ),
-                if (_online)
-                  _actionTile(
-                    Platform.isWindows ? '配对手机' : '配对电脑',
-                    Icons.chevron_right,
-                    _busy ? null : _pairCode,
-                  ),
-                if (Platform.isWindows)
-                  SwitchListTile(
-                    title: const Text('关闭窗口时最小化到托盘'),
-                    value: _tray ?? false,
-                    onChanged: _tray == null
-                        ? null
-                        : (v) async {
-                            await Native.setCloseToTray(v);
-                            if (mounted) setState(() => _tray = v);
-                          },
-                  ),
                 const SectionHeader('显示'),
                 _valueTile(
                   '正文显示',
@@ -500,16 +482,41 @@ class _SettingsPageState extends State<SettingsPage>
                   ),
                 const _SectionDivider(),
                 if (_online) ...[
-                  const SectionHeader('默认行为'),
-                  _valueTile(
-                    '覆盖操作',
-                    defaultActions.overwriteLabel,
-                    _pickOverwriteAction,
+                  const SectionHeader('操作'),
+                  _actionTile(
+                    isWindowsClient ? '配对手机' : '配对电脑',
+                    Icons.chevron_right,
+                    _busy ? null : _pairCode,
                   ),
                   const _SectionDivider(),
                 ],
+                if (_online || isWindowsClient) ...[
+                  const SectionHeader('默认行为'),
+                  if (isWindowsClient)
+                    SwitchListTile(
+                      title: const Text('关闭时最小化到托盘'),
+                      value: _tray ?? false,
+                      onChanged: _tray == null
+                          ? null
+                          : (v) async {
+                              await Native.setCloseToTray(v);
+                              if (mounted) setState(() => _tray = v);
+                            },
+                    ),
+                  if (_online)
+                    _valueTile(
+                      '覆盖操作',
+                      defaultActions.overwriteLabel,
+                      _pickOverwriteAction,
+                    ),
+                  const _SectionDivider(),
+                ],
                 const SectionHeader('权限'),
-                _valueTile('日历提醒', calendarText, _openCalendar),
+                _valueTile(
+                  isWindowsClient ? '通知提醒' : '日历提醒',
+                  calendarText,
+                  _openCalendar,
+                ),
                 const _SectionDivider(),
                 const SectionHeader('数据'),
                 _actionTile(

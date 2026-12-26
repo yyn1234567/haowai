@@ -1,8 +1,5 @@
 #include "calendar.h"
 
-#include <comdef.h>
-#include <propkey.h>
-#include <propvarutil.h>
 #include <shlobj.h>
 #include <windows.h>
 #include <winrt/Windows.Data.Json.h>
@@ -10,8 +7,9 @@
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.UI.Notifications.h>
 
-#include <algorithm>
-#include <map>
+#include <chrono>
+#include <filesystem>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -23,44 +21,60 @@ using namespace Windows::UI::Notifications;
 constexpr wchar_t kAppId[] = L"com.yyn123.haowai";
 
 void RegisterNotifications() {
-  SetCurrentProcessExplicitAppUserModelID(kAppId);
-  wchar_t menu[MAX_PATH]{};
-  if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PROGRAMS, nullptr,
-                              SHGFP_TYPE_CURRENT, menu)))
-    return;
-  auto path = std::wstring(menu) + L"\\号外.lnk";
-  com_ptr<IShellLinkW> link;
-  if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
-                              IID_PPV_ARGS(link.put()))))
-    return;
-  auto file = link.as<IPersistFile>();
-  if (FAILED(file->Load(path.c_str(), STGM_READWRITE))) return;
-  wchar_t target[MAX_PATH]{}, exe[MAX_PATH]{};
-  if (FAILED(link->GetPath(target, MAX_PATH, nullptr, SLGP_RAWPATH)) ||
-      !GetModuleFileNameW(nullptr, exe, MAX_PATH) || _wcsicmp(target, exe))
-    return;
-  auto properties = link.as<IPropertyStore>();
-  PROPVARIANT property{};
-  if (SUCCEEDED(properties->GetValue(PKEY_AppUserModel_ID, &property))) {
-    bool registered =
-        property.vt == VT_LPWSTR && !wcscmp(property.pwszVal, kAppId);
-    PropVariantClear(&property);
-    if (registered) return;
+  check_hresult(SetCurrentProcessExplicitAppUserModelID(kAppId));
+  const auto key =
+      std::wstring(L"Software\\Classes\\AppUserModelId\\") + kAppId;
+  constexpr wchar_t display[] = L"号外";
+  check_win32(RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"DisplayName",
+                              REG_SZ, display, sizeof(display)));
+  const DWORD show = 1;
+  check_win32(RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"ShowInSettings",
+                              REG_DWORD, &show, sizeof(show)));
+  wchar_t path[32768]{};
+  const DWORD size = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+  if (!size || size >= ARRAYSIZE(path)) return;
+  const auto icon = std::filesystem::path(path).parent_path() /
+                    L"data\\flutter_assets\\assets\\icon.png";
+  if (std::filesystem::is_regular_file(icon)) {
+    const auto bytes = (icon.native().size() + 1) * sizeof(wchar_t);
+    check_win32(RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"IconUri",
+                                REG_SZ, icon.c_str(),
+                                static_cast<DWORD>(bytes)));
   }
-  if (FAILED(InitPropVariantFromString(kAppId, &property))) return;
-  if (SUCCEEDED(properties->SetValue(PKEY_AppUserModel_ID, property)) &&
-      SUCCEEDED(properties->Commit()))
-    file->Save(path.c_str(), TRUE);
-  PropVariantClear(&property);
 }
 
 ToastNotifier Notifier() {
   return ToastNotificationManager::CreateToastNotifier(kAppId);
 }
 
+// Windows 10 may not create the unpackaged app's notification channel
+// until its first immediate toast. A schedule alone can expire undelivered.
+NotificationSetting ChannelSetting(const ToastNotifier& notifier) {
+  try {
+    return notifier.Setting();
+  } catch (const hresult_error& e) {
+    if (e.code() != HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) throw;
+  }
+  XmlDocument xml;
+  xml.LoadXml(
+      L"<toast><visual><binding template=\"ToastGeneric\">"
+      L"<text>号外</text></binding></visual>"
+      L"<audio silent=\"true\"/></toast>");
+  ToastNotification init(xml);
+  init.SuppressPopup(true);
+  init.Tag(L"init");
+  init.Group(L"haowai");
+  init.ExpirationTime(clock::now() + std::chrono::seconds(10));
+  notifier.Show(init);
+  ToastNotificationManager::History().Remove(init.Tag(), init.Group(), kAppId);
+  return notifier.Setting();
+}
+
 XmlDocument Toast(const hstring& title, const hstring& body) {
-  auto xml = ToastNotificationManager::GetTemplateContent(
-      ToastTemplateType::ToastText02);
+  XmlDocument xml;
+  xml.LoadXml(
+      L"<toast><visual><binding template=\"ToastGeneric\">"
+      L"<text/><text/></binding></visual></toast>");
   auto lines = xml.GetElementsByTagName(L"text");
   lines.Item(0).AppendChild(xml.CreateTextNode(title));
   lines.Item(1).AppendChild(xml.CreateTextNode(body));
@@ -68,8 +82,8 @@ XmlDocument Toast(const hstring& title, const hstring& body) {
 }
 
 struct Event {
-  hstring key, title, label;
-  int64_t start, end;
+  hstring title, label;
+  int64_t start;
   std::vector<int64_t> leads;
 };
 
@@ -79,11 +93,9 @@ std::vector<Event> Parse(const std::string& data) {
   std::vector<Event> events;
   for (const auto& item : root.GetNamedArray(L"items")) {
     auto value = item.GetObject();
-    Event event{value.GetNamedString(L"key"),
-                value.GetNamedString(L"title"),
+    Event event{value.GetNamedString(L"title"),
                 value.GetNamedString(L"text"),
                 static_cast<int64_t>(value.GetNamedNumber(L"start")),
-                static_cast<int64_t>(value.GetNamedNumber(L"end")),
                 {}};
     for (const auto& lead : value.GetNamedArray(L"leads")) {
       event.leads.push_back(static_cast<int64_t>(lead.GetNumber()));
@@ -111,9 +123,12 @@ void Schedule(const std::vector<Event>& events) {
   for (const auto& item : notifier.GetScheduledToastNotifications()) {
     if (std::wstring_view(item.Id()).substr(0, 2) == L"hw") old.push_back(item);
   }
-  for (const auto& item : old) notifier.RemoveFromSchedule(item);
-  std::vector<ScheduledToastNotification> added;
+  std::vector<ScheduledToastNotification> removed, added;
   try {
+    for (const auto& item : old) {
+      notifier.RemoveFromSchedule(item);
+      removed.push_back(item);
+    }
     for (const auto& toast : next) {
       if (toast.DeliveryTime() <= clock::now()) continue;
       notifier.AddToSchedule(toast);
@@ -126,7 +141,7 @@ void Schedule(const std::vector<Event>& events) {
       } catch (...) {
       }
     }
-    for (const auto& toast : old) {
+    for (const auto& toast : removed) {
       try {
         notifier.AddToSchedule(toast);
       } catch (...) {
@@ -134,117 +149,6 @@ void Schedule(const std::vector<Event>& events) {
     }
     throw;
   }
-}
-
-class Dispatch {
- public:
-  Dispatch() {
-    CLSID type{};
-    check_hresult(CLSIDFromProgID(L"Outlook.Application", &type));
-    check_hresult(CoCreateInstance(type, nullptr, CLSCTX_LOCAL_SERVER,
-                                   IID_PPV_ARGS(object_.put())));
-  }
-  Dispatch(const _variant_t& value) {
-    if (value.vt != VT_DISPATCH || !value.pdispVal)
-      throw hresult_invalid_argument();
-    object_.copy_from(value.pdispVal);
-  }
-
-  _variant_t operator()(const wchar_t* name,
-                        std::initializer_list<_variant_t> args = {},
-                        WORD flags = DISPATCH_METHOD |
-                                     DISPATCH_PROPERTYGET) const {
-    DISPID id{};
-    auto member = const_cast<wchar_t*>(name);
-    check_hresult(
-        object_->GetIDsOfNames(IID_NULL, &member, 1, LOCALE_USER_DEFAULT, &id));
-    std::vector<_variant_t> values(args);
-    std::reverse(values.begin(), values.end());
-    DISPPARAMS params{};
-    params.cArgs = static_cast<UINT>(values.size());
-    params.rgvarg = values.data();
-    DISPID put = DISPID_PROPERTYPUT;
-    if (flags == DISPATCH_PROPERTYPUT) {
-      params.cNamedArgs = 1;
-      params.rgdispidNamedArgs = &put;
-    }
-    _variant_t result;
-    check_hresult(object_->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, flags,
-                                  &params, &result, nullptr, nullptr));
-    return result;
-  }
-
-  void Set(const wchar_t* name, const _variant_t& value) const {
-    (*this)(name, {value}, DISPATCH_PROPERTYPUT);
-  }
-
- private:
-  com_ptr<IDispatch> object_;
-};
-
-_variant_t LocalDate(int64_t seconds) {
-  FILETIME file = clock::to_file_time(clock::from_time_t(seconds));
-  SYSTEMTIME utc{}, local{};
-  DATE date{};
-  if (!FileTimeToSystemTime(&file, &utc) ||
-      !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local) ||
-      !SystemTimeToVariantTime(&local, &date))
-    throw hresult_invalid_argument();
-  return _variant_t(date, VT_DATE);
-}
-
-void SyncOutlook(const std::vector<Event>& events) {
-  HKEY profiles{};
-  if (RegOpenKeyExW(HKEY_CURRENT_USER,
-                    L"Software\\Microsoft\\Office\\16.0\\Outlook\\Profiles", 0,
-                    KEY_READ, &profiles) != ERROR_SUCCESS)
-    return;
-  DWORD count{};
-  RegQueryInfoKeyW(profiles, nullptr, nullptr, nullptr, &count, nullptr,
-                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
-  RegCloseKey(profiles);
-  if (!count) return;
-  Dispatch outlook;
-  Dispatch session = outlook(L"GetNamespace", {L"MAPI"});
-  Dispatch calendar = session(L"GetDefaultFolder", {9L});
-  Dispatch folders = calendar(L"Folders");
-  _variant_t folder;
-  try {
-    folder = folders(L"Item", {L"号外"});
-  } catch (const hresult_error&) {
-    if (events.empty()) return;
-    folder = folders(L"Add", {L"号外", 9L});
-  }
-  Dispatch items = Dispatch(folder)(L"Items");
-  std::map<std::wstring, Dispatch> existing;
-  for (long i = static_cast<long>(items(L"Count")); i > 0; --i) {
-    Dispatch item = items(L"Item", {i});
-    Dispatch props = item(L"UserProperties");
-    auto marker = props(L"Find", {L"HaowaiEvent"});
-    if (marker.vt != VT_DISPATCH || !marker.pdispVal) continue;
-    auto key = Dispatch(marker)(L"Value");
-    if (key.vt == VT_BSTR && key.bstrVal) existing.emplace(key.bstrVal, item);
-  }
-  for (const auto& event : events) {
-    auto found = existing.find(event.key.c_str());
-    Dispatch item =
-        found == existing.end() ? Dispatch(items(L"Add", {1L})) : found->second;
-    if (found == existing.end()) {
-      Dispatch props = item(L"UserProperties");
-      Dispatch marker = props(L"Add", {L"HaowaiEvent", 1L, false});
-      marker.Set(L"Value", event.key.c_str());
-    } else {
-      existing.erase(found);
-    }
-    item.Set(L"Subject", event.title.c_str());
-    item.Set(L"Body", event.label.c_str());
-    item.Set(L"Start", LocalDate(event.start));
-    item.Set(L"End", LocalDate(event.end));
-    item.Set(L"BusyStatus", 0L);
-    item.Set(L"ReminderSet", false);
-    item(L"Save");
-  }
-  for (const auto& entry : existing) entry.second(L"Delete");
 }
 
 }  // namespace
@@ -258,7 +162,7 @@ void InitNotifications() {
 
 bool CalendarPermission() {
   try {
-    return Notifier().Setting() == NotificationSetting::Enabled;
+    return ChannelSetting(Notifier()) == NotificationSetting::Enabled;
   } catch (...) {
     return false;
   }
@@ -277,22 +181,6 @@ int SyncCalendar(const std::string& json) {
     const auto events = Parse(json);
     if (!events.empty() && !CalendarPermission()) return -1;
     Schedule(events);
-    constexpr auto registry = L"Software\\com.yyn123\\haowai";
-    DWORD previous = 0, size = sizeof(previous);
-    RegGetValueW(HKEY_CURRENT_USER, registry, L"Calendar", RRF_RT_REG_DWORD,
-                 nullptr, &previous, &size);
-    if (previous || !events.empty()) {
-      DWORD enabled = 1;
-      RegSetKeyValueW(HKEY_CURRENT_USER, registry, L"Calendar", REG_DWORD,
-                      &enabled, sizeof(enabled));
-      try {
-        SyncOutlook(events);
-      } catch (...) {
-        return -2;
-      }
-      if (events.empty())
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, registry, L"Calendar");
-    }
     return static_cast<int>(events.size());
   } catch (...) {
     return -3;

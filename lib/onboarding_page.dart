@@ -675,7 +675,7 @@ class _PairDialogState extends State<_PairDialog> {
     }
 
     return AlertDialog(
-      title: const Text('配对码登录'),
+      title: const Text('使用配对码登录'),
       content: TextField(
         autofocus: true,
         keyboardType: TextInputType.number,

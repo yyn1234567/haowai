@@ -180,11 +180,11 @@ class _PreviewPageState extends State<PreviewPage> {
     if (await Native.calendarPermission()) {
       // 权限已开时也主动同步一次，避免刚才 track 的同步早于权限检查
       await reminderStore.markCalendarGranted();
-      reminderStore.refresh();
+      if (!isWindowsClient) reminderStore.refresh();
       return;
     }
     if (!mounted) return;
-    if (!reminderStore.calendarAsked) {
+    if (!isWindowsClient && !reminderStore.calendarAsked) {
       await reminderStore.markCalendarAsked();
       final r = await Native.requestCalendarPermission();
       if (!mounted) return;
@@ -194,13 +194,14 @@ class _PreviewPageState extends State<PreviewPage> {
         return;
       }
     }
-    // 只有开过又被关掉才提示
-    if (!mounted || !reminderStore.calendarEverGranted) return;
+    if (!mounted || (!isWindowsClient && !reminderStore.calendarEverGranted)) {
+      return;
+    }
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: const Text('日历权限被关闭'),
+          content: Text(isWindowsClient ? '通知权限被关闭' : '日历权限被关闭'),
           action: SnackBarAction(
             label: '前往开启',
             onPressed: () => Native.openCalendarSettings(),

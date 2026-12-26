@@ -35,7 +35,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE dwmapi windowsapp comdlg32 propsys optimized comsuppw debug comsuppwd)
+target_link_libraries(${BINARY_NAME} PRIVATE dwmapi windowsapp comdlg32)
 target_compile_options(${BINARY_NAME} PRIVATE /utf-8 /U_HAS_EXCEPTIONS)
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 

@@ -2,104 +2,228 @@
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
-using System.Windows.Forms;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Microsoft.Win32;
+using Forms = System.Windows.Forms;
 
 class Setup {
     const string Name = "号外";
     const string Key = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Yyn123.Haowai";
-    static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Yyn123.Haowai");
-    static readonly string App = Path.Combine(Root, "app");
-    static readonly string Shortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Name + ".lnk");
+    static readonly string Support = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Yyn123.Haowai");
+    static readonly string Uninstaller = Path.Combine(Support, "uninstall.exe");
+    static readonly Version Version = Assembly.GetExecutingAssembly().GetName().Version;
+    static readonly string Previous = ReadLocation();
 
-    static void InstallFiles(string dir) {
-        using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload"))
-        using (ZipArchive zip = new ZipArchive(stream, ZipArchiveMode.Read)) {
-            zip.ExtractToDirectory(dir);
+    static string ReadLocation() {
+        using (var key = Registry.CurrentUser.OpenSubKey(Key)) {
+            string path = key == null ? null : key.GetValue("InstallLocation") as string;
+            return path != null && File.Exists(Path.Combine(path, "haowai.exe")) ? path : null;
         }
+    }
+
+    static string DefaultPath() {
+        return Previous ?? (Directory.Exists(@"D:\") ? @"D:\Program Files\board" : @"C:\Program Files\board");
+    }
+
+    static string Validate(string input) {
+        string raw = input.Trim();
+        if (raw.Length < 4 || raw[1] != ':' || raw[2] != '\\' || raw.IndexOf(':', 2) >= 0)
+            throw new IOException("请选择本地安装目录");
+        string dir = Path.GetFullPath(raw).TrimEnd('\\');
+        if (dir.Length <= 3 || Same(dir, Support) || dir.EndsWith("."))
+            throw new IOException("请选择独立的安装目录");
+        for (var parent = new DirectoryInfo(dir); parent != null; parent = parent.Parent)
+            if (parent.Exists && (parent.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("请选择实际目录");
+        return dir;
+    }
+
+    static bool Same(string a, string b) {
+        return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static Stream Resource(string name) {
+        return Assembly.GetExecutingAssembly().GetManifestResourceStream(name);
+    }
+
+    static void Extract(string dir) {
+        using (var stream = Resource("payload"))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Read)) zip.ExtractToDirectory(dir);
         if (!File.Exists(Path.Combine(dir, "haowai.exe")) ||
             !File.Exists(Path.Combine(dir, @"data\app.so"))) throw new InvalidDataException();
     }
 
-    static void RemoveApp() {
-        if (!Directory.Exists(App)) return;
-        if (!File.Exists(Path.Combine(App, "haowai.exe"))) throw new IOException(App);
-        Directory.Delete(App, true);
+    static string[] Manifest() {
+        using (var reader = new StreamReader(Resource("manifest")))
+            return reader.ReadToEnd().Split(new[] {'\r','\n'}, StringSplitOptions.RemoveEmptyEntries);
     }
 
-    static void Install() {
-        Directory.CreateDirectory(Root);
-        string stage = Path.Combine(Root, Guid.NewGuid().ToString("N"));
-        string exe = Path.Combine(App, "haowai.exe");
-        try {
-            InstallFiles(stage);
-            string previous = Path.Combine(Root, Guid.NewGuid().ToString("N"));
-            bool upgrade = Directory.Exists(App);
-            if (upgrade) {
-                if (!File.Exists(exe)) throw new IOException(App);
-                Directory.Move(App, previous);
-            }
-            try {
-                Directory.Move(stage, App);
-            } catch {
-                if (upgrade) Directory.Move(previous, App);
-                throw;
-            }
-            if (upgrade) Directory.Delete(previous, true);
-        } finally {
-            if (Directory.Exists(stage)) Directory.Delete(stage, true);
+    static void CheckRunning() {
+        Mutex running;
+        if (Mutex.TryOpenExisting(@"Local\com.yyn123.haowai", out running)) {
+            running.Dispose();
+            throw new IOException("请先退出号外");
         }
-        string uninstaller = Path.Combine(Root, "uninstall.exe");
-        using (var input = Assembly.GetExecutingAssembly().GetManifestResourceStream("uninstaller"))
-        using (var output = File.Create(uninstaller)) input.CopyTo(output);
+    }
+
+    static void CheckDestination(string dir, string previous) {
+        if (Directory.Exists(dir) && !Same(dir, previous) && Directory.EnumerateFileSystemEntries(dir).Any())
+            throw new IOException("请选择空目录");
+        if (previous != null && dir.StartsWith(previous + "\\", StringComparison.OrdinalIgnoreCase))
+            throw new IOException("请选择原安装目录以外的位置");
+    }
+
+    static void PlaceFiles(string dir, string previous) {
+        CheckDestination(dir, previous);
+        Directory.CreateDirectory(dir);
+        string stage = Path.Combine(dir, ".install-" + Guid.NewGuid().ToString("N"));
+        string backup = Path.Combine(stage, "previous");
+        var moved = new System.Collections.Generic.Stack<string>();
+        var placed = new System.Collections.Generic.Stack<string>();
+        bool cleanup = true;
+        try {
+            Extract(stage);
+            foreach (string name in Manifest()) {
+                string target = Path.Combine(dir, name);
+                Validate(target);
+                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                if (File.Exists(target)) {
+                    if (!Same(dir, previous)) throw new IOException("安装目录已被占用");
+                    string saved = Path.Combine(backup, name);
+                    Directory.CreateDirectory(Path.GetDirectoryName(saved));
+                    File.Move(target, saved);
+                    moved.Push(name);
+                }
+                File.Move(Path.Combine(stage, name), target);
+                placed.Push(name);
+            }
+        } catch {
+            cleanup = false;
+            while (placed.Count > 0) File.Delete(Path.Combine(dir, placed.Pop()));
+            while (moved.Count > 0) {
+                string name = moved.Pop();
+                File.Move(Path.Combine(backup, name), Path.Combine(dir, name));
+            }
+            cleanup = true;
+            throw;
+        } finally {
+            if (cleanup && Directory.Exists(stage)) Directory.Delete(stage, true);
+        }
+    }
+
+    static void RemoveFiles(string dir) {
+        if (!Same(dir, Previous)) throw new IOException("安装路径已更改");
+        var paths = Manifest().Select(name => Validate(Path.Combine(dir, name))).ToArray();
+        foreach (string file in paths.OrderBy(p => Same(Path.GetFileName(p), "haowai.exe"))) File.Delete(file);
+        foreach (string file in paths) {
+            string folder = Path.GetDirectoryName(file);
+            while (folder.Length >= dir.Length && Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any()) {
+                Directory.Delete(folder);
+                if (Same(folder, dir)) break;
+                folder = Path.GetDirectoryName(folder);
+            }
+        }
+    }
+
+    static void Files(string dir, bool remove, bool elevated) {
+        dir = Validate(dir);
+        CheckRunning();
+        try {
+            if (remove) RemoveFiles(dir);
+            else PlaceFiles(dir, Previous);
+        } catch (UnauthorizedAccessException) {
+            if (elevated) throw;
+            var request = new ProcessStartInfo(Forms.Application.ExecutablePath) {
+                Arguments = (remove ? "/remove " : "/write ") + "\"" + dir + "\"",
+                UseShellExecute = true, Verb = "runas"
+            };
+            using (var child = Process.Start(request)) {
+                child.WaitForExit();
+                if (child.ExitCode != 0) throw new IOException("无法写入安装目录");
+            }
+        }
+    }
+
+    static void Link(Environment.SpecialFolder folder, string dir, bool enabled) {
+        string path = Path.Combine(Environment.GetFolderPath(folder), Name + ".lnk");
+        WriteLink(path, dir, enabled);
+    }
+
+    static void WriteLink(string path, string dir, bool enabled) {
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-        dynamic link = shell.CreateShortcut(Shortcut);
-        link.TargetPath = exe;
-        link.WorkingDirectory = App;
-        link.Save();
+        dynamic link = shell.CreateShortcut(path);
+        if (File.Exists(path) && !Same(link.TargetPath, Path.Combine(dir, "haowai.exe")) &&
+            (Previous == null || !Same(link.TargetPath, Path.Combine(Previous, "haowai.exe")))) {
+            if (enabled) throw new IOException("快捷方式已被其他程序占用");
+            return;
+        }
+        if (enabled) {
+            link.TargetPath = Path.Combine(dir, "haowai.exe");
+            link.WorkingDirectory = dir;
+            link.Save();
+        } else if (File.Exists(path)) File.Delete(path);
+    }
+
+    static void Install(string dir, bool desktop, bool menu) {
+        Files(dir, false, false);
+        Directory.CreateDirectory(Support);
+        using (var input = Resource("uninstaller"))
+        using (var output = File.Create(Uninstaller)) input.CopyTo(output);
+        Link(Environment.SpecialFolder.DesktopDirectory, dir, desktop);
+        Link(Environment.SpecialFolder.Programs, dir, menu);
+        if (Previous != null && !Same(dir, Previous)) Files(Previous, true, false);
         using (var key = Registry.CurrentUser.CreateSubKey(Key)) {
             key.SetValue("DisplayName", Name);
-            key.SetValue("DisplayVersion", Application.ProductVersion);
-            key.SetValue("DisplayIcon", exe);
-            key.SetValue("InstallLocation", App);
-            key.SetValue("UninstallString", "\"" + uninstaller + "\" /uninstall");
+            key.SetValue("DisplayVersion", Version.ToString(3));
+            key.SetValue("DisplayIcon", Path.Combine(dir, "haowai.exe"));
+            key.SetValue("InstallLocation", dir);
+            key.SetValue("UninstallString", "\"" + Uninstaller + "\" /uninstall");
         }
-        if (MessageBox.Show("安装完成，立即启动？", Name, MessageBoxButtons.YesNo) == DialogResult.Yes)
-            Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = App });
+    }
+
+    static void Uninstall() {
+        if (Previous == null || MessageBox.Show("卸载号外并保留用户数据？", Name, MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
+        Files(Previous, true, false);
+        Link(Environment.SpecialFolder.DesktopDirectory, Previous, false);
+        Link(Environment.SpecialFolder.Programs, Previous, false);
+        Registry.CurrentUser.DeleteSubKeyTree(Key, false);
+        Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\AppUserModelId\com.yyn123.haowai", false);
+        MessageBox.Show("已卸载", Name);
     }
 
     [STAThread]
     static int Main(string[] args) {
-        Application.EnableVisualStyles();
         try {
+#if UNINSTALL
+            if (args.Length == 2 && args[0] == "/remove") { Files(args[1], true, true); return 0; }
+#else
             if (args.Length == 2 && args[0] == "/verify") {
-                InstallFiles(args[1]);
-                return 0;
+                string testDir = Validate(args[1]);
+                PlaceFiles(testDir, null);
+                string shortcut = Path.Combine(testDir, Name + ".lnk");
+                WriteLink(shortcut, testDir, true);
+                PlaceFiles(testDir, testDir);
+                if (!File.Exists(shortcut)) return 1;
+                WriteLink(shortcut, testDir, false);
+                return File.Exists(shortcut) ? 1 : 0;
             }
-            bool uninstall = args.Length == 1 && args[0] == "/uninstall";
+            if (args.Length == 2 && args[0] == "/write") { Files(args[1], false, true); return 0; }
+#endif
             using (var mutex = new Mutex(false, @"Local\com.yyn123.haowai.setup")) {
                 if (!mutex.WaitOne(0)) return 1;
-                if (MessageBox.Show(uninstall ? "卸载号外并保留用户数据？" : "安装号外到\n" + App + "？", Name,
-                        MessageBoxButtons.OKCancel) != DialogResult.OK) return 0;
-                Mutex running;
-                if (Mutex.TryOpenExisting(@"Local\com.yyn123.haowai", out running)) {
-                    running.Dispose();
-                    MessageBox.Show("请先退出号外", Name);
-                    return 1;
-                }
-                #if UNINSTALL
-                if (!uninstall) return 1;
+#if UNINSTALL
+                Uninstall();
 #else
-                if (!uninstall) Install();
+                new Wizard().Show();
 #endif
-                else {
-                    RemoveApp();
-                    File.Delete(Shortcut);
-                    Registry.CurrentUser.DeleteSubKeyTree(Key, false);
-                    MessageBox.Show("已卸载", Name);
-                }
             }
             return 0;
         } catch (Exception ex) {
@@ -107,4 +231,93 @@ class Setup {
             return 1;
         }
     }
+
+#if !UNINSTALL
+    class Wizard {
+        readonly Window window;
+        readonly TextBox folder;
+        readonly Button next, cancel;
+        readonly TextBlock status;
+        bool busy, done;
+        string location;
+
+        T Find<T>(string name) where T: FrameworkElement { return (T)window.FindName(name); }
+
+        public Wizard() {
+            using (var xaml = Resource("wizard")) window = (Window)XamlReader.Load(xaml);
+            using (var stream = Resource("logo")) {
+                var image = new BitmapImage();
+                image.BeginInit();
+                image.CacheOption = BitmapCacheOption.OnLoad;
+                image.StreamSource = stream;
+                image.EndInit();
+                Find<Image>("Logo").Source = image;
+                window.Icon = image;
+            }
+            Find<TextBlock>("Version").Text = "Windows   /   " + Version.ToString(3);
+            folder = Find<TextBox>("Folder");
+            folder.Text = DefaultPath();
+            next = Find<Button>("Continue");
+            cancel = Find<Button>("Cancel");
+            status = Find<TextBlock>("Status");
+            next.Content = Previous == null ? "安装" : "更新";
+            Find<Border>("Header").MouseLeftButtonDown += (s,e) => window.DragMove();
+            window.Closing += (s,e) => e.Cancel = busy;
+            Find<Button>("Exit").Click += (s,e) => window.Close();
+            cancel.Click += (s,e) => window.Close();
+            Find<Button>("Browse").Click += (s,e) => {
+                using (var picker = new Forms.FolderBrowserDialog()) {
+                    picker.SelectedPath = folder.Text;
+                    if (picker.ShowDialog() == Forms.DialogResult.OK) folder.Text = picker.SelectedPath;
+                }
+            };
+            Find<Button>("Expand").Click += (s,e) => {
+                var links = Find<WrapPanel>("Links");
+                bool expand = !links.IsVisible;
+                links.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+                Find<System.Windows.Shapes.Path>("Chevron").RenderTransform = new RotateTransform(expand ? 180 : 0);
+            };
+            next.Click += Run;
+        }
+
+        public void Show() { window.ShowDialog(); }
+
+        async void Run(object sender, RoutedEventArgs e) {
+            if (busy) return;
+            if (done) {
+                try {
+                    Process.Start(new ProcessStartInfo(Path.Combine(location,"haowai.exe")) { WorkingDirectory = location });
+                    window.Close();
+                } catch (Exception ex) { status.Text = ex.Message; }
+                return;
+            }
+            busy = true;
+            try {
+                location = Validate(folder.Text);
+                bool desktop = Find<CheckBox>("Desktop").IsChecked == true;
+                bool menu = Find<CheckBox>("Menu").IsChecked == true;
+                status.Foreground = Brushes.SlateGray;
+                status.Text = "正在安装…";
+                status.Visibility = Visibility.Visible;
+                Find<StackPanel>("Options").Visibility = Visibility.Collapsed;
+                Find<ProgressBar>("Progress").Visibility = Visibility.Visible;
+                cancel.IsEnabled = next.IsEnabled = false;
+                await Task.Run(() => Install(location, desktop, menu));
+                done = true;
+                status.Text = "安装完成";
+                next.Content = "打开号外";
+                cancel.Content = "完成";
+            } catch (Exception ex) {
+                Find<StackPanel>("Options").Visibility = Visibility.Visible;
+                status.Visibility = Visibility.Visible;
+                status.Foreground = Brushes.Firebrick;
+                status.Text = ex.Message;
+            } finally {
+                busy = false;
+                cancel.IsEnabled = next.IsEnabled = true;
+                Find<ProgressBar>("Progress").Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+#endif
 }

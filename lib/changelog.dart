@@ -7,6 +7,7 @@ class ChangelogEntry {
 }
 
 const appChangelog = <ChangelogEntry>[
+  ChangelogEntry('2.3.0', '新增window端支持\n允许收藏公告\n优化消息中心的处理方式'),
   ChangelogEntry('2.2.2', '提高运行性能，降低功耗\n独立同步调度器，减少重复公告遍历\n集中资源回收，防止过期任务误清理'),
   ChangelogEntry('2.2.1', '提高代码可维护性\n修复公告版本冲突可能出现的系列潜在问题'),
   ChangelogEntry('2.2.0', '允许公告附加附件\n不对小图片进行压缩，提高清晰度\n优化公告导出方式'),

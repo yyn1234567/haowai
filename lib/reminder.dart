@@ -7,6 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'model.dart';
 import 'native.dart';
 
+bool get isWindowsClient => defaultTargetPlatform == TargetPlatform.windows;
+
 // 提醒提前量的固定档位（秒）。0 表示在开始/截止时刻提醒
 const reminderPresets = <int>[0, 1800, 3600, 7200, 86400, 604800];
 
@@ -49,12 +51,14 @@ class CalendarSyncResult {
 
   bool get ok => code >= 0;
 
-  String get message => switch (code) {
-    -1 => '日历权限未开启',
-    -2 => '无法创建日历',
-    -3 => '日历同步失败',
-    _ => '',
-  };
+  String get message => isWindowsClient && code < 0
+      ? (code == -1 ? '通知权限未开启' : '提醒设置失败')
+      : switch (code) {
+          -1 => '日历权限未开启',
+          -2 => '无法创建日历',
+          -3 => '日历同步失败',
+          _ => '',
+        };
 }
 
 // 置顶状态 + 每个时间的提醒，全部只存本机
@@ -146,7 +150,7 @@ class ReminderStore extends ChangeNotifier {
       _calendarAsked = prefs.getBool(_calendarAskedKey) ?? false;
       _calendarGranted = prefs.getBool(_calendarGrantedKey) ?? false;
       final sig = prefs.getString(_calendarSigKey);
-      if (sig != null && sig.isNotEmpty) {
+      if (!isWindowsClient && sig != null && sig.isNotEmpty) {
         _lastCalendarSignature = sig;
         _lastCalendarCount = prefs.getInt(_calendarCountKey) ?? 0;
       }
@@ -340,7 +344,7 @@ class ReminderStore extends ChangeNotifier {
       if (result.ok) {
         _lastCalendarSignature = json;
         _lastCalendarCount = count;
-        await _saveCalendarSignature();
+        if (!isWindowsClient) await _saveCalendarSignature();
       }
       return result;
     } catch (_) {

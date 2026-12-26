@@ -49,6 +49,7 @@ void main() {
   testWidgets('设置页分成显示、默认行为、权限、数据和关于', (tester) async {
     await _pump(tester);
     expect(find.text('显示'), findsOneWidget);
+    expect(find.text('配对电脑'), findsOneWidget);
     expect(find.text('默认行为'), findsOneWidget);
     expect(find.text('权限'), findsOneWidget);
     expect(find.text('同步'), findsNothing);
@@ -76,6 +77,19 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Windows 配对和托盘分栏', (tester) async {
+    await _pump(tester, width: 900);
+    final labels = ['显示', '操作', '配对手机', '默认行为', '关闭时最小化到托盘', '覆盖操作', '通知提醒'];
+    final positions = labels
+        .map((text) => tester.getCenter(find.text(text)).dy)
+        .toList();
+    expect(positions, orderedEquals([...positions]..sort()));
+    await accountStore.enterOffline();
+    await tester.pumpAndSettle();
+    expect(find.text('操作'), findsNothing);
+    expect(find.text('关闭时最小化到托盘'), findsOneWidget);
+    expect(find.text('覆盖操作'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
   testWidgets('覆盖操作可以设成固定落点', (tester) async {
     addTearDown(() => defaultActions.setOverwrite(EditTarget.ask));
     await _pump(tester);

@@ -168,6 +168,29 @@ void main() {
     expect(calls, 1);
   });
 
+  testWidgets('Windows 冷启动重新提交既有提醒，会话内复用签名', (tester) async {
+    const channel = MethodChannel('haowai/native');
+    var calls = 0;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      if (call.method == 'calendarSync') {
+        calls++;
+        return 1;
+      }
+      return null;
+    });
+    final block = _block('a', const [BlockTime(start: 100000)]);
+    final first = ReminderStore();
+    await first.load();
+    await first.setLeads('a', 100000, [0]);
+    await first.syncNative([block], 1000);
+    final next = ReminderStore();
+    await next.load();
+    await next.syncNative([block], 1000);
+    await next.syncNative([block], 1000);
+    expect(calls, 2);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
   test('日历权限失败返回可读原因，且不缓存失败', () async {
     const channel = MethodChannel('haowai/native');
     var calls = 0;

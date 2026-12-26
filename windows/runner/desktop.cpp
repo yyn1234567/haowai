@@ -31,6 +31,7 @@ const UINT taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
 bool close_to_tray = false;
 bool tray_added = false;
 bool exiting = false;
+bool close_after_schedule = false;
 
 NOTIFYICONDATAW Tray(HWND window) {
   NOTIFYICONDATAW data{};
@@ -304,7 +305,6 @@ void Handle(HWND hwnd, const flutter::MethodCall<Value>& call,
 }  // namespace
 
 void RegisterDesktop(HWND hwnd, flutter::BinaryMessenger* messenger) {
-  InitNotifications();
   DWORD value = 0;
   DWORD size = sizeof(value);
   RegGetValueW(HKEY_CURRENT_USER, kSettings, L"CloseToTray", RRF_RT_REG_DWORD,
@@ -338,6 +338,10 @@ std::optional<LRESULT> DesktopMessage(HWND hwnd, UINT message, WPARAM,
   if (message == kCalendarDone) {
     if (auto result = std::move(calendar_reply))
       result->Success(Value(static_cast<int>(lparam)));
+    if (close_after_schedule) {
+      close_after_schedule = false;
+      PostMessage(hwnd, WM_CLOSE, 0, 0);
+    }
     return 0;
   }
   if (message == WM_GETMINMAXINFO) {
@@ -350,6 +354,10 @@ std::optional<LRESULT> DesktopMessage(HWND hwnd, UINT message, WPARAM,
     SavePlacement(hwnd);
     if (!exiting && close_to_tray && ShowTray(hwnd, true)) {
       ShowWindow(hwnd, SW_HIDE);
+      return 0;
+    }
+    if (calendar_reply) {
+      close_after_schedule = true;
       return 0;
     }
   }
