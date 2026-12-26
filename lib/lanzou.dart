@@ -212,7 +212,7 @@ class LanzouResolver {
 
     if (signs.isEmpty || fileMatch == null) {
       // 有些页面直接给出文件地址（免密/已登录），先兜底尝试
-      final direct = _findApkLink(html);
+      final direct = _findFileLink(html);
       if (direct != null) return direct;
       throw LanzouException('无法识别蓝奏云分享页');
     }
@@ -315,7 +315,7 @@ class LanzouResolver {
     if (html2.contains('arg1=') || html2.contains('acw_sc__v2')) {
       throw LanzouException('蓝奏云要求人机验证');
     }
-    final direct2 = _findApkLink(html2);
+    final direct2 = _findFileLink(html2);
     if (direct2 != null) return direct2;
     throw LanzouException('蓝奏云解析失败（页面结构变化）');
   }
@@ -336,9 +336,11 @@ class LanzouResolver {
     throw LanzouException('蓝奏云返回的内容看不懂');
   }
 
-  Uri? _findApkLink(String html) {
-    final m = RegExp(r'''https?://[^"'<>\s\\]+\.apk[^"'<>\s\\]*''')
-        .firstMatch(html);
+  Uri? _findFileLink(String html) {
+    final m = RegExp(
+      r'''https?://[^"'<>\s\\]+\.(apk|exe)(\?[^"'<>\s\\]*)?''',
+      caseSensitive: false,
+    ).firstMatch(html);
     if (m == null) return null;
     return Uri.tryParse(m.group(0)!);
   }

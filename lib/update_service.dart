@@ -44,7 +44,8 @@ class UpdateService {
       RegExp(r'[^0-9A-Za-z._-]'),
       '_',
     );
-    final file = File('${dir.path}/haowai-$safeVersion.apk');
+    final extension = Platform.isWindows ? 'exe' : 'apk';
+    final file = File('${dir.path}/haowai-$safeVersion.$extension');
     if (await file.exists()) {
       try {
         await file.delete();
@@ -53,7 +54,10 @@ class UpdateService {
 
     final resolver = LanzouResolver(log: (m) => debugPrint('lz: $m'));
     try {
-      final direct = await resolver.resolve(info.url, info.password);
+      final direct = await resolver.resolve(
+        info.downloadUrl,
+        info.downloadPassword,
+      );
       await resolver.download(
         direct,
         file,
@@ -64,11 +68,14 @@ class UpdateService {
       resolver.close();
     }
 
-    // 安装包一定是个 zip，开头是 PK；不是就说明下回来的是网页/错误页
+    // APK 是 zip，Windows 安装程序是 PE 文件。两者都用文件头确认下载没有被网页替换。
     final raf = await file.open();
     try {
       final head = await raf.read(2);
-      if (head.length < 2 || head[0] != 0x50 || head[1] != 0x4B) {
+      final valid = Platform.isWindows
+          ? head.length >= 2 && head[0] == 0x4D && head[1] == 0x5A
+          : head.length >= 2 && head[0] == 0x50 && head[1] == 0x4B;
+      if (!valid) {
         throw LanzouException('下载到的不是安装包，可能被网络拦截了');
       }
     } finally {

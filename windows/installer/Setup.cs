@@ -66,12 +66,15 @@ class Setup {
             return reader.ReadToEnd().Split(new[] {'\r','\n'}, StringSplitOptions.RemoveEmptyEntries);
     }
 
-    static void CheckRunning() {
-        Mutex running;
-        if (Mutex.TryOpenExisting(@"Local\com.yyn123.haowai", out running)) {
+    static void CheckRunning(bool wait) {
+        for (int i = 0; i < (wait ? 120 : 1); i++) {
+            Mutex running;
+            if (!Mutex.TryOpenExisting(@"Local\com.yyn123.haowai", out running)) return;
             running.Dispose();
-            throw new IOException("请先退出号外");
+            if (!wait) throw new IOException("请先退出号外");
+            Thread.Sleep(250);
         }
+        throw new IOException("号外仍在运行，请稍后重试");
     }
 
     static void CheckDestination(string dir, string previous) {
@@ -133,9 +136,9 @@ class Setup {
         }
     }
 
-    static void Files(string dir, bool remove, bool elevated) {
+    static void Files(string dir, bool remove, bool elevated, bool waitRunning = false) {
         dir = Validate(dir);
-        CheckRunning();
+        CheckRunning(waitRunning);
         try {
             if (remove) RemoveFiles(dir);
             else PlaceFiles(dir, Previous);
@@ -172,13 +175,15 @@ class Setup {
         } else if (File.Exists(path)) File.Delete(path);
     }
 
-    static void Install(string dir) {
-        Files(dir, false, false);
+    static void Install(string dir, bool updateMode) {
+        Files(dir, false, false, updateMode);
         Directory.CreateDirectory(Support);
         using (var input = Resource("uninstaller"))
         using (var output = File.Create(Uninstaller)) input.CopyTo(output);
-        Link(Environment.SpecialFolder.DesktopDirectory, dir, true);
-        Link(Environment.SpecialFolder.Programs, dir, false);
+        if (!updateMode) {
+            Link(Environment.SpecialFolder.DesktopDirectory, dir, true);
+            Link(Environment.SpecialFolder.Programs, dir, false);
+        }
         if (Previous != null && !Same(dir, Previous)) Files(Previous, true, false);
         using (var key = Registry.CurrentUser.CreateSubKey(Key)) {
             key.SetValue("DisplayName", Name);
@@ -216,6 +221,10 @@ class Setup {
                 return File.Exists(shortcut) ? 1 : 0;
             }
             if (args.Length == 2 && args[0] == "/write") { Files(args[1], false, true); return 0; }
+            if (args.Length == 1 && args[0] == "/update") {
+                new Wizard(true).Show();
+                return 0;
+            }
 #endif
             using (var mutex = new Mutex(false, @"Local\com.yyn123.haowai.setup")) {
                 if (!mutex.WaitOne(0)) return 1;
@@ -243,7 +252,10 @@ class Setup {
 
         T Find<T>(string name) where T: FrameworkElement { return (T)window.FindName(name); }
 
-        public Wizard() {
+        readonly bool updateMode;
+
+        public Wizard(bool updateMode = false) {
+            this.updateMode = updateMode;
             using (var xaml = Resource("wizard")) window = (Window)XamlReader.Load(xaml);
             using (var stream = Resource("logo")) {
                 var image = new BitmapImage();
@@ -261,6 +273,11 @@ class Setup {
             cancel = Find<Button>("Cancel");
             status = Find<TextBlock>("Status");
             next.Content = Previous == null ? "安装" : "更新";
+            if (updateMode) {
+                Find<StackPanel>("Options").Visibility = Visibility.Collapsed;
+                Find<Button>("Browse").Visibility = Visibility.Collapsed;
+                Find<TextBlock>("Version").Text = Version.ToString(3) + " · 自动更新";
+            }
             Find<Border>("Header").MouseLeftButtonDown += (s,e) => window.DragMove();
             window.Closing += (s,e) => e.Cancel = busy;
             Find<Button>("Exit").Click += (s,e) => window.Close();
@@ -294,7 +311,7 @@ class Setup {
                 Find<StackPanel>("Options").Visibility = Visibility.Collapsed;
                 Find<ProgressBar>("Progress").Visibility = Visibility.Visible;
                 cancel.IsEnabled = next.IsEnabled = false;
-                await Task.Run(() => Install(location));
+                await Task.Run(() => Install(location, updateMode));
                 done = true;
                 status.Text = "安装完成";
                 next.Content = "打开";

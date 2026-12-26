@@ -66,7 +66,7 @@ void main() {
 
     expect(find.text('修改端口'), findsOneWidget);
     expect(find.text('检查更新'), findsNothing);
-    expect(find.text('github仓库'), findsNothing);
+    expect(find.text('打开官网'), findsNothing);
     expect(find.text('更新日志'), findsOneWidget);
 
     await tester.tap(find.text('修改端口'));

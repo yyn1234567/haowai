@@ -7,7 +7,7 @@ import 'links.dart';
 import 'server_page.dart';
 import 'theme.dart';
 
-// 设置 - 关于。未登录时不提供检查更新，也不显示 GitHub 仓库。
+// 设置 - 关于。未登录时不提供检查更新，也不显示官网入口。
 class AboutPage extends StatefulWidget {
   const AboutPage({
     super.key,
@@ -27,7 +27,7 @@ class AboutPage extends StatefulWidget {
 class _AboutPageState extends State<AboutPage> {
   bool _checking = false;
 
-  static const _repoUrl = 'https://github.com/yyn1234567/haowai';
+  static const _websiteUrl = 'https://download.yyn123.cn';
 
   @override
   void initState() {
@@ -63,8 +63,8 @@ class _AboutPageState extends State<AboutPage> {
     );
   }
 
-  void _openRepo() {
-    openLink(context, _repoUrl);
+  void _openWebsite() {
+    openLink(context, _websiteUrl);
   }
 
   void _openServer() {
@@ -140,9 +140,9 @@ class _AboutPageState extends State<AboutPage> {
           if (online)
             ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-              title: const Text('github仓库'),
+              title: const Text('打开官网'),
               trailing: const Icon(Icons.chevron_right, size: 18),
-              onTap: _openRepo,
+              onTap: _openWebsite,
             ),
         ],
       ),

@@ -60,15 +60,14 @@ class UpdateFlow {
             onPressed: () => Navigator.pop(ctx, false),
             child: Text(Platform.isWindows ? '关闭' : '稍后'),
           ),
-          if (!Platform.isWindows)
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.of(ctx).primaryButton,
-                foregroundColor: AppColors.of(ctx).primaryButtonFg,
-              ),
-              child: const Text('立即更新'),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.of(ctx).primaryButton,
+              foregroundColor: AppColors.of(ctx).primaryButtonFg,
             ),
+            child: const Text('立即更新'),
+          ),
         ],
       ),
     );
@@ -167,6 +166,10 @@ class UpdateFlow {
     UpdateInfo info,
     File file,
   ) async {
+    if (Platform.isWindows) {
+      await _installWindows(file);
+      return;
+    }
     final r = await Native.installApk(file.path);
     switch (r) {
       case 'ok':
@@ -204,6 +207,16 @@ class UpdateFlow {
     }
   }
 
+  Future<void> _installWindows(File file) async {
+    try {
+      await Process.start(file.path, const ['/update'], runInShell: false);
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      exit(0);
+    } catch (e) {
+      throw StateError('无法启动安装程序：$e');
+    }
+  }
+
   // 自动流程失败的兜底方法：复制提取码 + 用浏览器打开下载页
   Future<void> _fallback(
     BuildContext context,
@@ -211,8 +224,8 @@ class UpdateFlow {
     String reason,
   ) async {
     var copied = false;
-    if (info.password.isNotEmpty) {
-      await Clipboard.setData(ClipboardData(text: info.password));
+    if (info.downloadPassword.isNotEmpty) {
+      await Clipboard.setData(ClipboardData(text: info.downloadPassword));
       copied = true;
     }
     if (!context.mounted) return;
@@ -225,7 +238,7 @@ class UpdateFlow {
       confirmLabel: '打开浏览器',
     );
     if (go) {
-      await Native.openUrl(info.url);
+      await Native.openUrl(info.downloadUrl);
     }
   }
 }

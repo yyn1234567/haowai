@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'attachments.dart';
 
 // 公告当前处于哪个显示阶段
@@ -273,18 +275,39 @@ class UpdateInfo {
     required this.url,
     this.password = '',
     this.notes = '',
+    this.windowsUrl = '',
+    this.windowsPassword = '',
+    this.website = 'https://download.yyn123.cn',
   });
 
   final String version;
   final String url;
   final String password;
   final String notes;
+  final String windowsUrl;
+  final String windowsPassword;
+  final String website;
+
+  String get downloadUrl =>
+      Platform.isWindows && windowsUrl.isNotEmpty ? windowsUrl : url;
+
+  String get downloadPassword =>
+      Platform.isWindows && windowsUrl.isNotEmpty ? windowsPassword : password;
 
   factory UpdateInfo.fromJson(Map<String, dynamic> j) => UpdateInfo(
     version: (j['version'] as String?)?.trim() ?? '',
     url: (j['url'] as String?)?.trim() ?? '',
     password: (j['password'] as String?)?.trim() ?? '',
     notes: (j['notes'] as String?)?.trim() ?? '',
+    windowsUrl:
+        ((j['windows'] as Map?)?['url'] as String?)?.trim() ??
+        (j['windows_url'] as String?)?.trim() ??
+        '',
+    windowsPassword:
+        ((j['windows'] as Map?)?['password'] as String?)?.trim() ??
+        (j['windows_password'] as String?)?.trim() ??
+        '',
+    website: (j['website'] as String?)?.trim() ?? 'https://download.yyn123.cn',
   );
 }
 
