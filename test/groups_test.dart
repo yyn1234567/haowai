@@ -8,6 +8,8 @@ class _FakeGroupsApi extends Api {
   _FakeGroupsApi() : super('http://fake');
 
   Map<String, dynamic> groupsRaw = const {};
+  bool failGroups = false;
+  int groupCalls = 0;
   bool failClear = false;
   int clearCalls = 0;
   final deleted = <String>[];
@@ -18,7 +20,11 @@ class _FakeGroupsApi extends Api {
   }
 
   @override
-  Future<Map<String, dynamic>> groups() async => groupsRaw;
+  Future<Map<String, dynamic>> groups() async {
+    groupCalls++;
+    if (failGroups) throw ApiException('群组加载失败');
+    return groupsRaw;
+  }
 
   @override
   Future<void> clearMessages() async {
@@ -33,6 +39,54 @@ void main() {
   });
 
   tearDown(() => groupStore.reset());
+
+  test('空闲刷新保持修订号，错误后即使缓存仍新鲜也立即恢复', () async {
+    await accountStore.signIn(
+      const Account(memberId: 'yyn', username: '测试', token: 'test-token'),
+    );
+    addTearDown(accountStore.clear);
+    final api = _FakeGroupsApi()
+      ..groupsRaw = {
+        'groups': [
+          {'id': 'g1', 'name': '群一'},
+        ],
+      };
+    final store = GroupStore(api);
+    await store.load();
+    final initial = store.revision;
+    await store.load(force: true);
+    expect(store.revision, initial);
+    api.failGroups = true;
+    await store.load(force: true);
+    expect(store.error, isNotNull);
+    expect(store.nameOf('g1'), '群一');
+    api.failGroups = false;
+    await store.load(force: true, maxAge: const Duration(seconds: 30));
+    expect(store.error, isNull);
+    expect(store.revision, initial + 2);
+    await store.load(force: true, maxAge: const Duration(seconds: 30));
+    expect(api.groupCalls, 4);
+  });
+
+  test('本地清除后能识别同一份网络数据并刷新缓存', () async {
+    final store = GroupStore(_FakeGroupsApi());
+    final data = {
+      'messages': [
+        {'id': 1, 'body': '通知', 'read': false},
+      ],
+    };
+    await store.applySession(data);
+    await store.clearMessages();
+    final cleared = GroupStore();
+    await cleared.loadCache();
+    expect(cleared.messages, isEmpty);
+    final revision = store.revision;
+    await store.applySession(data);
+    expect(store.revision, revision + 1);
+    final restored = GroupStore();
+    await restored.loadCache();
+    expect(restored.messages.single.body, '通知');
+  });
 
   test('多个群同时通过申请时合并提示且只显示一次', () {
     const groups = [

@@ -116,6 +116,7 @@ class _RetryApi extends Api {
   }
 
   final List<String> deletes = [];
+  DeleteOutcome Function(String id, String groupId, int version)? onDelete;
 
   @override
   Future<DeleteOutcome> deleteBlock(
@@ -126,6 +127,7 @@ class _RetryApi extends Api {
     required String updatedBy,
   }) async {
     deletes.add(id);
+    if (onDelete != null) return onDelete!(id, groupId, baseVersion);
     return DeleteOutcome(conflict: false, version: baseVersion + 1);
   }
 }
@@ -193,6 +195,80 @@ void main() {
     groupStore.apiForTest = null;
     groupStore.reset();
   });
+
+  for (final mode in ['取消同步', '删除两端', '删除云端', '云端单行', '403', '无冲突详情', '已删除']) {
+    test('删除保护：$mode', () async {
+      final dir = await Directory.systemTemp.createTemp('haowai-delete-');
+      addTearDown(() => dir.delete(recursive: true));
+      final api = _RetryApi();
+      final (store, cloud, engine) = await _engine(dir, api);
+      final block = await store.create(
+        title: '本机',
+        body: '',
+        times: const [BlockTime(start: 1000)],
+      );
+      final single = mode == '云端单行';
+      if (!single) await store.setBinding(block.id, 'public', 'r1', 1);
+      await store.setBinding(block.id, 'g609', 'r2', 1);
+      RemoteBlock row(int version) => RemoteBlock(
+        id: 'r2',
+        block: _block('r2', version == 1 ? '本机' : '新版本'),
+        version: version,
+        updatedAt: 1000,
+        updatedBy: 'other',
+        deleted: version == 2 && mode == '已删除',
+        groupId: 'g609',
+      );
+      cloud.putRemote(row(1));
+      api.onDelete = (id, group, version) {
+        expect(version, 1);
+        if (id == 'r1') return const DeleteOutcome(conflict: false);
+        if (mode == '403') throw ApiException('拒绝', status: 403);
+        return DeleteOutcome(
+          conflict: true,
+          item: mode == '无冲突详情' ? null : row(2),
+        );
+      };
+      final action = switch (mode) {
+        '删除两端' => engine.deleteBoth(block.id),
+        '删除云端' => engine.deleteCloudOnly(block.id),
+        '云端单行' => engine.deleteCloudBlock(
+          remoteId: 'r2',
+          groupId: 'g609',
+          baseVersion: 1,
+        ),
+        _ => engine.setSyncGroups(block.id, {}),
+      };
+      if (mode == '已删除') {
+        await action;
+      } else {
+        await expectLater(
+          action,
+          throwsA(
+            isA<ApiException>().having(
+              (e) => e.status,
+              'status',
+              mode == '403' ? 403 : 409,
+            ),
+          ),
+        );
+      }
+      expect(api.deletes, [if (!single) 'r1', 'r2']);
+      final (restored, mirror, _) = await _engine(dir, api);
+      final entry = restored.entryOf(block.id)!;
+      expect(entry.block.title, '本机');
+      if (mode == '已删除') {
+        expect(entry.syncIds, isEmpty);
+        expect(mirror.entryOf('r2'), isNull);
+        return;
+      }
+      expect(entry.syncIds, {'g609': 'r2'});
+      expect(entry.versionFor('g609'), 1);
+      final conflict = mode != '403' && mode != '无冲突详情';
+      expect(entry.conflictGroups.contains('g609'), conflict);
+      expect(mirror.entryOf('r2')!.version, conflict ? 2 : 1);
+    });
+  }
 
   for (final mode in ['冲突', '部分成功', '无可推送群', '全部成功']) {
     test('仅云端编辑：$mode', () async {
@@ -941,6 +1017,11 @@ void main() {
     expect(item.tag, CloudTag.modified);
     expect(item.groupIds, {'public', 'g609'});
 
+    await expectLater(
+      engine.deleteCloudItem('r2', groupId: 'g609', baseVersion: 1),
+      throwsA(isA<ApiException>().having((e) => e.status, 'status', 409)),
+    );
+    expect(api.deletes, isEmpty);
     await engine.deleteCloudItem(item.entry.id);
 
     expect(api.deletes.toSet(), {'r1', 'r2'});

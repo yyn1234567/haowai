@@ -4,6 +4,7 @@ import 'account.dart';
 import 'api.dart';
 import 'changelog.dart';
 import 'links.dart';
+import 'model.dart';
 import 'server_page.dart';
 import 'theme.dart';
 
@@ -26,8 +27,6 @@ class AboutPage extends StatefulWidget {
 
 class _AboutPageState extends State<AboutPage> {
   bool _checking = false;
-
-  static const _websiteUrl = 'https://download.yyn123.cn';
 
   @override
   void initState() {
@@ -64,7 +63,7 @@ class _AboutPageState extends State<AboutPage> {
   }
 
   void _openWebsite() {
-    openLink(context, _websiteUrl);
+    openLink(context, UpdateInfo.defaultWebsite);
   }
 
   void _openServer() {

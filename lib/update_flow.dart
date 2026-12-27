@@ -8,6 +8,7 @@ import 'app_dialog.dart';
 import 'lanzou.dart';
 import 'model.dart';
 import 'native.dart';
+import 'release_verifier.dart';
 import 'status.dart';
 import 'theme.dart';
 import 'update_service.dart';
@@ -119,6 +120,7 @@ class UpdateFlow {
     debugPrint('update: dialog pushed');
 
     try {
+      verifyRelease(info);
       final file = await service.download(
         info,
         onProgress: (r, t) {
@@ -139,6 +141,13 @@ class UpdateFlow {
       if (!context.mounted) return;
       // 下载完调起系统安装器
       await _install(context, info, file);
+    } on InvalidRelease {
+      closeDialog();
+      setStatus(AppStatus.idle);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('更新校验失败')));
+      }
     } on UpdateCancelled {
       debugPrint('update: cancelled');
       closeDialog();
@@ -166,6 +175,8 @@ class UpdateFlow {
     UpdateInfo info,
     File file,
   ) async {
+    await verifyInstaller(info, file, windows: Platform.isWindows);
+    if (!context.mounted) return;
     if (Platform.isWindows) {
       await _installWindows(file);
       return;

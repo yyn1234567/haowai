@@ -1,51 +1,23 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:board_shared/attachment.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'api.dart';
 
-const maxAttachments = 5;
-const maxAttachmentBytes = 25 * 1024 * 1024;
-final _fileId = RegExp(r'^[0-9a-f]{64}$');
-
-class Attachment {
-  const Attachment({required this.id, required this.name, required this.size});
-  final String id;
-  final String name;
-  final int size;
-  factory Attachment.fromJson(Map<String, dynamic> json) {
-    final file = Attachment(
-      id: json['id'] as String,
-      name: json['name'] as String,
-      size: json['size'] as int,
-    );
-    if (!_fileId.hasMatch(file.id) ||
-        file.name.trim().isEmpty ||
-        RegExp(r'[\\/\x00-\x1f]').hasMatch(file.name) ||
-        file.size <= 0 ||
-        file.size > maxAttachmentBytes) {
-      throw const FormatException('附件信息无效');
-    }
-    return file;
-  }
-
-  Map<String, dynamic> toJson() => {'id': id, 'name': name, 'size': size};
-  @override
-  bool operator ==(Object other) =>
-      other is Attachment &&
-      id == other.id &&
-      name == other.name &&
-      size == other.size;
-  @override
-  int get hashCode => Object.hash(id, name, size);
-}
+export 'package:board_shared/attachment.dart'
+    show Attachment, maxAttachments, maxAttachmentBytes;
 
 final attachmentStore = AttachmentStore();
 
-class AttachmentStore {
+class AttachmentStore implements AttachmentActions {
+  @override
+  String? errorMessage(Object error) =>
+      error is ApiException ? error.message : null;
+
   AttachmentStore({Directory? directory}) : _directory = directory;
   static const _channel = MethodChannel('board/files');
   final _downloads = <String, Future<File>>{};
@@ -59,15 +31,17 @@ class AttachmentStore {
   ).create(recursive: true);
 
   Future<File> _local(Attachment item) async {
-    if (!_fileId.hasMatch(item.id)) throw const FormatException('附件信息无效');
+    if (!isAttachmentId(item.id)) throw const FormatException('附件信息无效');
     return File('${(await _dir()).path}/${item.id}');
   }
 
+  @override
   Future<bool> cached(Attachment item) async {
     final file = await _local(item);
     return await file.exists() && await file.length() == item.size;
   }
 
+  @override
   void draft(Object owner, Iterable<Attachment>? files) {
     if (files == null) {
       _drafts.remove(owner);
@@ -104,7 +78,7 @@ class AttachmentStore {
             if (_picking || !identical(keep, _keep)) return;
             if (preview is! File) continue;
             final id = preview.uri.pathSegments.last.split('.').first;
-            if (!_fileId.hasMatch(id) ||
+            if (!isAttachmentId(id) ||
                 keep.contains(id) ||
                 _drafts.values.any((ids) => ids.contains(id))) {
               continue;
@@ -134,6 +108,7 @@ class AttachmentStore {
     } catch (_) {}
   }
 
+  @override
   Future<List<Attachment>> pick(int remaining) async {
     if (_picking || remaining < 1) return [];
     _picking = true;
@@ -249,6 +224,7 @@ class AttachmentStore {
     }
   }
 
+  @override
   Future<File> download(Attachment item, void Function(double) progress) =>
       _downloads.putIfAbsent(
         item.id,
@@ -294,6 +270,7 @@ class AttachmentStore {
     }
   }
 
+  @override
   Future<void> open(Attachment item, File file, {required bool save}) async {
     await _channel.invokeMethod<bool>(save ? 'saveFile' : 'openFile', {
       'path': file.path,

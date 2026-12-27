@@ -1,0 +1,14 @@
+{
+    "version":  "0.0.0",
+    "url":  "https://example.invalid/app.apk",
+    "password":  "",
+    "sha256":  "f60ed56a9c8275894022fe5a7a1625c33bdb55b729bb4e38962af4d1613eda25",
+    "windows":  {
+                    "url":  "https://example.invalid/app.exe",
+                    "password":  "",
+                    "sha256":  "340d600392818df2413382dc7d8325c360d83ea49a262d31760348484bbc10b5"
+                },
+    "website":  "https://board.yyn123.cn",
+    "notes":  "测试\n签名",
+    "signature":  "CVygG6Qj0081whTc8QSS/gECmIFjhwb26/+BcMzr3r07S/B1Eb76WMhqO+9iQtXnKUTe4NPMu0v69QOvJZCFHGceZFX8SbKr2/W4dH8P6awsOAk3gKRPpxJgkJG6bn4/zE2XbtqKkHpcdOcBiszB8mLdcAHincHqAvqEstvRfW59wAyISVD5L86yaJkppOiCCzctjDhZyl0C1nKbXzEvcYpgSo4fCZPMeJfDhZ9nuKcE9dHeFu97B/f91J1JcaONm2rl3HDTWuX615U50DuVXhOuAdGtCLUeFboFCl6f2OMxWPTehYxUI3y/jgM3L75FJbg44uvbV2zVOjfri60f4rlp+PuD5kLFxjmkqv4XCgpbTxOkwpRr5p1AQgBkWxqOLl6Tm3nDQglpKOL54uPtFOAkEUCVlmkyfkN2vAY6lFS5bZis1ZCCtSVQzyeQko+Tn8rkL0J1B8oUC9wEyKWlmiwKTL7NgPIHO9n5aEkEFJUr/xpLcZ5KydXK9e+Z1Ke9"
+}

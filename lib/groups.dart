@@ -333,6 +333,7 @@ class GroupStore extends ChangeNotifier {
   Future<void>? _loadingFuture;
   String? _error;
   String? _cacheRaw;
+  String? _snapshot;
   DateTime? _lastNetworkLoad;
   int _generation = 0;
   int _revision = 0;
@@ -353,6 +354,11 @@ class GroupStore extends ChangeNotifier {
   bool get loaded => _loaded;
   String? get error => _error;
   int get revision => _revision;
+
+  void _beginMutation() {
+    _generation++;
+    _snapshot = null;
+  }
 
   @override
   void notifyListeners() {
@@ -409,7 +415,8 @@ class GroupStore extends ChangeNotifier {
     if (running != null) return running;
     if (_loaded && !force) return Future<void>.value();
     final last = _lastNetworkLoad;
-    if (maxAge != null &&
+    if (_error == null &&
+        maxAge != null &&
         last != null &&
         DateTime.now().difference(last) < maxAge) {
       return Future<void>.value();
@@ -462,7 +469,7 @@ class GroupStore extends ChangeNotifier {
   }
 
   Future<void> applySession(Map<String, dynamic> raw) async {
-    _generation++;
+    _beginMutation();
     _error = null;
     applyRaw(raw, network: true);
     await _saveCache();
@@ -475,7 +482,8 @@ class GroupStore extends ChangeNotifier {
     bool network = false,
   }) {
     final before = _cacheJson();
-    final watchBefore = jsonEncode(_pendingWatch);
+    _snapshot = null;
+    final watchBefore = Map.of(_pendingWatch);
     final groups = (raw['groups'] as List?) ?? const [];
     final discover = (raw['discover'] as List?) ?? const [];
     final pending = (raw['pending'] as List?) ?? const [];
@@ -536,7 +544,7 @@ class GroupStore extends ChangeNotifier {
     for (final g in _pending) {
       _pendingWatch[g.id] = g.name;
     }
-    if (jsonEncode(_pendingWatch) != watchBefore) unawaited(_saveWatch());
+    if (!mapEquals(_pendingWatch, watchBefore)) unawaited(_saveWatch());
 
     _loaded = true;
     if (network) _lastNetworkLoad = DateTime.now();
@@ -604,7 +612,7 @@ class GroupStore extends ChangeNotifier {
 
   Future<void> markMessagesRead() async {
     if (!_messages.any((m) => !m.read)) return;
-    _generation++;
+    _beginMutation();
     _messages = _messages
         .map((m) => m.read ? m : m.markRead())
         .toList(growable: false);
@@ -623,7 +631,7 @@ class GroupStore extends ChangeNotifier {
     final member = accountStore.memberId;
     await _client.deleteMessage(kind, id);
     if (member != accountStore.memberId) return;
-    _generation++;
+    _beginMutation();
     apply();
     notifyListeners();
     await _saveCache();
@@ -678,7 +686,7 @@ class GroupStore extends ChangeNotifier {
 
   Future<void> clearMessages() async {
     await _client.clearMessages();
-    _generation++;
+    _beginMutation();
     _messages = const [];
     await _saveCache();
     notifyListeners();
@@ -699,7 +707,7 @@ class GroupStore extends ChangeNotifier {
     if (i >= 0) {
       final old = _groups[i];
       final next = List<GroupInfo>.of(_groups);
-      _generation++;
+      _beginMutation();
       next[i] = GroupInfo(
         id: old.id,
         name: old.name,
@@ -741,7 +749,7 @@ class GroupStore extends ChangeNotifier {
 
   // 退出登录 / 离线模式：不能把上一个账号的群组留在界面上
   void reset() {
-    _generation++;
+    _beginMutation();
     _clear();
     _loaded = false;
     _error = null;
@@ -750,6 +758,7 @@ class GroupStore extends ChangeNotifier {
   }
 
   void _clear() {
+    _snapshot = null;
     _groups = const [];
     _discover = const [];
     _pending = const [];
@@ -779,12 +788,11 @@ class GroupStore extends ChangeNotifier {
       final raw = _cacheJson();
       if (raw == _cacheRaw) return;
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_cacheKey, raw);
-      _cacheRaw = raw;
+      if (await prefs.setString(_cacheKey, raw)) _cacheRaw = raw;
     } catch (_) {}
   }
 
-  String _cacheJson() => jsonEncode({
+  String _cacheJson() => _snapshot ??= jsonEncode({
     'groups': _groups.map((e) => e.toJson()).toList(),
     'discover': _discover.map((e) => e.toJson()).toList(),
     'pending': _pending.map((e) => e.toJson()).toList(),

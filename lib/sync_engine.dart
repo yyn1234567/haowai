@@ -691,42 +691,42 @@ class SyncEngine extends ChangeNotifier {
     return false;
   }
 
-  // 删掉一条公告在所有群里的副本；removeLocal 时连本机一起清掉
-  Future<void> _deleteAllRemote(
-    StoredBlock entry, {
-    required bool removeLocal,
-  }) async {
-    for (final b in entry.bindings) {
-      var base = b.version;
-      var done = false;
-      for (var attempt = 0; attempt < 4 && !done; attempt++) {
-        final out = await api.deleteBlock(
-          b.remoteId,
-          groupId: b.groupId,
-          baseVersion: base,
-          updatedAt: DateTime.now().millisecondsSinceEpoch,
-          updatedBy: store.deviceId,
-        );
-        if (!out.conflict) {
-          done = true;
-          break;
-        }
-        final item = out.item;
-        if (item != null && item.deleted) {
-          done = true;
-          break;
-        }
-        if (item == null) break;
-        base = item.version;
+  Future<void> _deleteRemote(
+    String remoteId,
+    String groupId,
+    int baseVersion,
+  ) async {
+    final out = await api.deleteBlock(
+      remoteId,
+      groupId: groupId,
+      baseVersion: baseVersion,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      updatedBy: store.deviceId,
+    );
+    if (out.conflict) {
+      final item = out.item;
+      if (item == null || item.id != remoteId || item.groupId != groupId) {
+        throw ApiException('删除失败，请稍后重试', status: 409);
       }
-      if (!done) throw ApiException('删除失败，请稍后重试');
-      cloud.forget(b.remoteId);
+      if (!item.deleted) {
+        cloud.putRemote(item);
+        store.entryForRemote(remoteId, groupId)?.conflictGroups.add(groupId);
+        throw ApiException('公告已修改，删除失败', status: 409);
+      }
+    }
+    cloud.forget(remoteId);
+  }
+
+  Future<void> _removeBindings(StoredBlock entry, {Set<String>? groups}) async {
+    for (final b in entry.bindings) {
+      if (groups != null && !groups.contains(b.groupId)) continue;
+      if (b.remoteId.isNotEmpty) {
+        await _deleteRemote(b.remoteId, b.groupId, b.version);
+      }
       entry.syncIds.remove(b.groupId);
       entry.syncVersions.remove(b.groupId);
       entry.conflictGroups.remove(b.groupId);
     }
-    if (entry.syncIds.isEmpty) entry.dirty = false;
-    if (removeLocal) store.removeEntry(entry.block.id);
   }
 
   // ---------- 上云 / 同步范围 ----------
@@ -745,49 +745,16 @@ class SyncEngine extends ChangeNotifier {
     final targets = groupIds.where(allowed.contains).toSet();
     final remove = e.groups
         .where((g) => allowed.contains(g) && !targets.contains(g))
-        .toList(growable: false);
-    for (final g in remove) {
-      final remoteId = e.syncIds[g];
-      if (remoteId == null || remoteId.isEmpty) {
-        e.syncIds.remove(g);
-        e.syncVersions.remove(g);
-        e.conflictGroups.remove(g);
-        continue;
+        .toSet();
+    if (remove.isNotEmpty) {
+      try {
+        await _removeBindings(e, groups: remove);
+      } catch (_) {
+        await store.commit();
+        await cloud.commit();
+        notifyListeners();
+        rethrow;
       }
-      var base = e.versionFor(g);
-      var done = false;
-      for (var attempt = 0; attempt < 4 && !done; attempt++) {
-        try {
-          final out = await api.deleteBlock(
-            remoteId,
-            groupId: g,
-            baseVersion: base,
-            updatedAt: DateTime.now().millisecondsSinceEpoch,
-            updatedBy: store.deviceId,
-          );
-          if (!out.conflict) {
-            done = true;
-            break;
-          }
-          final item = out.item;
-          if (item == null || item.deleted) {
-            done = true;
-            break;
-          }
-          base = item.version;
-        } on ApiException catch (err) {
-          if (err.status == 403) {
-            done = true;
-            break;
-          }
-          rethrow;
-        }
-      }
-      if (!done) throw ApiException('取消同步失败，请稍后重试');
-      cloud.forget(remoteId);
-      e.syncIds.remove(g);
-      e.syncVersions.remove(g);
-      e.conflictGroups.remove(g);
     }
 
     final addedGroups = <String>{};
@@ -833,7 +800,7 @@ class SyncEngine extends ChangeNotifier {
     final e = store.entryOf(id) ?? store.entryForAnnouncement(id);
     if (e == null) return;
     try {
-      await _deleteAllRemote(e, removeLocal: false);
+      await _removeBindings(e);
     } finally {
       if (e.syncIds.isEmpty) {
         e.dirty = false;
@@ -870,7 +837,8 @@ class SyncEngine extends ChangeNotifier {
       return;
     }
     try {
-      await _deleteAllRemote(e, removeLocal: true);
+      await _removeBindings(e);
+      store.removeEntry(e.block.id);
     } finally {
       await store.commit();
       await cloud.commit();
@@ -1200,6 +1168,12 @@ class SyncEngine extends ChangeNotifier {
   }) async {
     final item = _findItem(id);
     if (item != null) {
+      if (baseVersion > 0 &&
+          item.entries.any(
+            (row) => row.id == id && row.version != baseVersion && !row.deleted,
+          )) {
+        throw ApiException('公告已修改，删除失败', status: 409);
+      }
       final alive = item.entries
           .where((e) => !e.deleted && e.block != null)
           .toList(growable: false);
@@ -1252,9 +1226,7 @@ class SyncEngine extends ChangeNotifier {
         ? groupId
         : (fallback?.groupId ?? '');
     if (targetGroup.isEmpty) throw ApiException('公告不存在');
-    final base = fallback != null && fallback.version > baseVersion
-        ? fallback.version
-        : baseVersion;
+    final base = baseVersion > 0 ? baseVersion : (fallback?.version ?? 0);
     await _deleteCloudBlock(
       remoteId: remoteId,
       groupId: targetGroup,
@@ -1267,38 +1239,23 @@ class SyncEngine extends ChangeNotifier {
     required String groupId,
     required int baseVersion,
   }) async {
-    var base = baseVersion;
-    for (var attempt = 0; attempt < 4; attempt++) {
-      final out = await api.deleteBlock(
-        remoteId,
-        groupId: groupId,
-        baseVersion: base,
-        updatedAt: DateTime.now().millisecondsSinceEpoch,
-        updatedBy: store.deviceId,
-      );
-      if (!out.conflict) break;
-      final item = out.item;
-      if (item == null || item.deleted) {
-        if (item != null) cloud.putRemote(item);
-        break;
+    try {
+      await _deleteRemote(remoteId, groupId, baseVersion);
+      final local = store.entryForRemote(remoteId, groupId);
+      if (local != null) {
+        local.syncIds.remove(groupId);
+        local.syncVersions.remove(groupId);
+        local.conflictGroups.remove(groupId);
+        if (local.syncIds.isEmpty) {
+          local.dirty = false;
+          local.originId = '';
+        }
       }
-      base = item.version;
-      if (attempt == 3) throw ApiException('删除失败，请稍后重试');
+    } finally {
+      await store.commit();
+      await cloud.commit();
+      notifyListeners();
     }
-    cloud.forget(remoteId);
-    final local = store.entryForRemote(remoteId, groupId);
-    if (local != null) {
-      local.syncIds.remove(groupId);
-      local.syncVersions.remove(groupId);
-      local.conflictGroups.remove(groupId);
-      if (local.syncIds.isEmpty) {
-        local.dirty = false;
-        local.originId = '';
-      }
-    }
-    await store.commit();
-    await cloud.commit();
-    notifyListeners();
   }
 
   Future<void> _adoptCloudEdit(RemoteBlock item) async {

@@ -270,6 +270,8 @@ List<Block> orderForDisplay(
 
 // /api/release 里的最新版本信息
 class UpdateInfo {
+  static const defaultWebsite = 'https://board.yyn123.cn';
+
   const UpdateInfo({
     required this.version,
     required this.url,
@@ -277,7 +279,10 @@ class UpdateInfo {
     this.notes = '',
     this.windowsUrl = '',
     this.windowsPassword = '',
-    this.website = 'https://download.yyn123.cn',
+    this.website = defaultWebsite,
+    this.sha256 = '',
+    this.windowsSha256 = '',
+    this.signature = '',
   });
 
   final String version;
@@ -287,6 +292,7 @@ class UpdateInfo {
   final String windowsUrl;
   final String windowsPassword;
   final String website;
+  final String sha256, windowsSha256, signature;
 
   String get downloadUrl =>
       Platform.isWindows && windowsUrl.isNotEmpty ? windowsUrl : url;
@@ -307,7 +313,10 @@ class UpdateInfo {
         ((j['windows'] as Map?)?['password'] as String?)?.trim() ??
         (j['windows_password'] as String?)?.trim() ??
         '',
-    website: (j['website'] as String?)?.trim() ?? 'https://download.yyn123.cn',
+    sha256: j['sha256'] as String? ?? '',
+    windowsSha256: (j['windows'] as Map?)?['sha256'] as String? ?? '',
+    signature: j['signature'] as String? ?? '',
+    website: (j['website'] as String?)?.trim() ?? defaultWebsite,
   );
 }
 

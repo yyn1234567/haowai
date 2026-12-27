@@ -37,6 +37,7 @@ import 'sync_engine.dart';
 import 'sync_scheduler.dart';
 import 'theme.dart';
 import 'ui.dart';
+import 'release_verifier.dart';
 import 'update_flow.dart';
 import 'update_service.dart';
 
@@ -61,7 +62,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   int _lastServerNow = 0;
 
   // 本机版本号
-  String _version = '2.3.2';
+  String _version = '';
   String? _skippedVersion;
   bool _checkingUpdate = false;
   bool _booted = false;
@@ -88,6 +89,13 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   bool _calendarDirty = false;
   int _lastCalendarError = 0;
   late final _scheduler = SyncScheduler(_runSync);
+  (int, int, int, bool) get _syncView => (
+    boardStore.revision,
+    cloudStore.revision,
+    groupStore.revision,
+    syncEngine.synced,
+  );
+  (int, int, int, bool)? _renderedSyncView;
   bool _creating = false;
   bool _started = false;
   bool _showing = false;
@@ -186,13 +194,16 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   void _onEngineChanged() {
     if (!mounted) return;
+    if (syncEngine.syncing) return;
+    final previousOffset = _serverOffset;
     if (syncEngine.serverNow > 0 && syncEngine.serverNow != _lastServerNow) {
       _lastServerNow = syncEngine.serverNow;
       final localNow = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       _serverOffset = syncEngine.serverNow - localNow;
     }
-    setState(() {});
-    if (syncEngine.syncing) return;
+    if (_renderedSyncView != _syncView || _serverOffset != previousOffset) {
+      setState(() {});
+    }
     if (syncEngine.error != null) {
       _setStatus(
         isConnectionFailure(syncEngine.error)
@@ -512,8 +523,10 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     if (!mounted) return false;
     if (syncEngine.error == null) {
       final visibleBefore = groupStore.visibleIds.toSet();
+      final groupRevision = groupStore.revision;
       await groupStore.load(force: true, maxAge: const Duration(seconds: 30));
       if (!mounted) return false;
+      if (groupRevision != groupStore.revision) setState(() {});
       if (!setEquals(visibleBefore, groupStore.visibleIds.toSet())) {
         await syncEngine.sync();
         if (!mounted) return false;
@@ -527,7 +540,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     } else {
       unawaited(popupInbox.load(force: true));
     }
-    setState(() {});
     if (syncEngine.error != null) {
       _setStatus(
         isConnectionFailure(syncEngine.error)
@@ -573,6 +585,13 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     _checkingUpdate = true;
     if (manual) _setStatus(AppStatus.checking);
     try {
+      if (_version.isEmpty) {
+        _version = (await PackageInfo.fromPlatform()).version;
+        if (!mounted || _version.isEmpty) {
+          if (manual && mounted) _snack('无法读取当前版本');
+          return;
+        }
+      }
       final info = await UpdateService(_api).latest();
       if (!mounted) return;
       if (info == null) {
@@ -583,6 +602,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
         if (manual) _snack('已经是最新版本');
         return;
       }
+      verifyRelease(info);
       if (!manual && _skippedVersion == info.version) return;
       if (!manual && !(ModalRoute.of(context)?.isCurrent ?? true)) return;
 
@@ -895,6 +915,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    _renderedSyncView = _syncView;
     final online = accountStore.online;
     final cloudItems = syncEngine.cloudItems;
     final tab = online ? _tab : 0;
