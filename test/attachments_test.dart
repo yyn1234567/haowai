@@ -1,14 +1,14 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:haowai/image_store.dart';
-
+import 'package:board_shared/attachment.dart' show writeAttachment;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:haowai/api.dart';
 import 'package:haowai/attachments.dart';
 import 'package:haowai/export_txt.dart';
+import 'package:haowai/image_store.dart';
 import 'package:haowai/model.dart';
 import 'package:haowai/settings_page.dart';
 
@@ -27,6 +27,33 @@ Block sample(
 );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('图片目录不可用时保存失败，避免公告引用不存在的图片', () async {
+    await expectLater(
+      IOOverrides.runZoned(
+        () =>
+            ImageStore.instance.saveLocal(Uint8List.fromList([255, 216, 255])),
+        createDirectory: (_) => throw const FileSystemException(),
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+  });
+  test('分块写入附件同时校验完整字节，读取失败不返回摘要', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-hash-');
+    addTearDown(() => dir.delete(recursive: true));
+    final tmp = File('${dir.path}/test.part');
+    final bytes = List.generate(131077, (i) => i % 256);
+    final id = await writeAttachment(
+      Stream.fromIterable([bytes.sublist(0, 1), <int>[], bytes.sublist(1)]),
+      tmp,
+    );
+    expect(id, sha256.convert(bytes).toString());
+    expect(await tmp.readAsBytes(), bytes);
+    await expectLater(
+      writeAttachment(Stream.error(const FileSystemException()), tmp),
+      throwsA(isA<FileSystemException>()),
+    );
+  });
   test('图片原始格式决定上传扩展名', () {
     expect(
       ImageStore.extFor(Uint8List.fromList('RIFF1234WEBP'.codeUnits)),

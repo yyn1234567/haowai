@@ -7,6 +7,7 @@ class ChangelogEntry {
 }
 
 const appChangelog = <ChangelogEntry>[
+  ChangelogEntry('2.4.1', '允许预览冲突公告原稿并支持另存\n新增浏览位置记忆\n修复公告改期提醒失效的bug\n修复保存期间误操作导致写入失败的bug\n修复同步并发导致的旧数据问题\n优化消息中心和云端群组筛选'),
   ChangelogEntry('2.4.0', '合并同步请求，降低性能开销'),
   ChangelogEntry('2.3.4', '进行了优化，接入安装包校验，提高安全性'),
   ChangelogEntry('2.3.3', '新增官网\n电脑端支持自动更新\n在客户端增加官网入口'),

@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:board_shared/attachment.dart';
-import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -147,9 +146,8 @@ class AttachmentStore implements AttachmentActions {
       if (size == 0) throw ApiException('附件不能为空');
       final temp = File('${directory.path}/pick.tmp');
       try {
-        await source.openRead(0, size).pipe(temp.openWrite());
+        final id = await writeAttachment(source.openRead(0, size), temp);
         if (await temp.length() != size) throw ApiException('附件读取失败');
-        final id = (await sha256.bind(temp.openRead()).first).toString();
         final item = Attachment(
           id: id,
           name: source.uri.pathSegments.last,
@@ -246,21 +244,16 @@ class AttachmentStore implements AttachmentActions {
     try {
       final response = await _request(client, appApi, 'GET', item);
       var received = 0;
-      final sink = tmp.openWrite();
-      try {
-        await sink.addStream(
-          response.timeout(const Duration(seconds: 45)).map((bytes) {
-            received += bytes.length;
-            if (received > item.size) throw ApiException('附件大小不符');
-            if (item.size > 0) progress(received / item.size);
-            return bytes;
-          }),
-        );
-      } finally {
-        await sink.close();
-      }
-      if (received != item.size ||
-          (await sha256.bind(tmp.openRead()).first).toString() != item.id) {
+      final id = await writeAttachment(
+        response.timeout(const Duration(seconds: 45)).map((bytes) {
+          received += bytes.length;
+          if (received > item.size) throw ApiException('附件大小不符');
+          if (item.size > 0) progress(received / item.size);
+          return bytes;
+        }),
+        tmp,
+      );
+      if (received != item.size || id != item.id) {
         throw ApiException('附件校验失败');
       }
       return await tmp.rename(file.path);

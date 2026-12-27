@@ -90,7 +90,7 @@ class ImageStore {
         '${sha256.convert(bytes).toString().substring(0, 16)}'
         '${extFor(bytes)}';
     final dir = await _dirOrCreate();
-    if (dir == null) return name;
+    if (dir == null) throw const FileSystemException('图片目录不可用');
     final file = File('${dir.path}${Platform.pathSeparator}$name');
     if (!await file.exists()) {
       final tmp = File('${file.path}.tmp');

@@ -200,6 +200,41 @@ void main() {
     groupStore.reset();
   });
 
+  test('清理删除记录只保留逻辑公告、同群绑定或本地 ID 匹配的行', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-prune-');
+    addTearDown(() => dir.delete(recursive: true));
+    final api = _RetryApi()..pullFull = false;
+    final (store, cloud, engine) = await _engine(dir, api);
+    final local = await store.create(
+      title: '本机',
+      body: '',
+      times: const [BlockTime(start: 1000)],
+    );
+    await store.setBinding(local.id, 'public', 'bound', 1);
+    await store.setBinding(local.id, 'g609', 'wrong-group', 1);
+    store.entryOf(local.id)!.announcementId = 'logical';
+    for (final id in ['match', 'bound', local.id, 'wrong-group', 'other']) {
+      cloud.putRemote(
+        RemoteBlock(
+          id: id,
+          announcementId: id == 'match' ? 'logical' : 'unrelated',
+          block: null,
+          version: 2,
+          updatedAt: 1000,
+          updatedBy: 'other',
+          deleted: true,
+          groupId: 'public',
+        ),
+      );
+    }
+    await engine.sync();
+    expect(engine.error, isNull);
+    expect(
+      cloud.entries.map((e) => e.id),
+      unorderedEquals(['match', 'bound', local.id]),
+    );
+  });
+
   for (final mode in ['取消同步', '删除两端', '删除云端', '云端单行', '403', '无冲突详情', '已删除']) {
     test('删除保护：$mode', () async {
       final dir = await Directory.systemTemp.createTemp('haowai-delete-');

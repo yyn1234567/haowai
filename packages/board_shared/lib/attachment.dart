@@ -1,4 +1,29 @@
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+
+Future<String> writeAttachment(Stream<List<int>> source, File target) async {
+  late Digest digest;
+  final hash = sha256.startChunkedConversion(
+    ChunkedConversionSink<Digest>.withCallback(
+      (values) => digest = values.single,
+    ),
+  );
+  final output = target.openWrite();
+  try {
+    await output.addStream(
+      source.map((bytes) {
+        hash.add(bytes);
+        return bytes;
+      }),
+    );
+  } finally {
+    await output.close();
+  }
+  hash.close();
+  return digest.toString();
+}
 
 const maxAttachments = 5;
 const maxAttachmentBytes = 25 * 1024 * 1024;

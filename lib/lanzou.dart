@@ -244,22 +244,26 @@ class LanzouResolver {
     String? html2;
     for (var attempt = 0; attempt <= 2; attempt++) {
       final pageResp = await _send('GET', pageUri, null, null);
-      // 页面本身只有几 KB；如果直接给的是 APK（PK 开头）就不再往下解析
-      final bytes = <int>[];
-      var isZip = false;
-      await for (final chunk in pageResp.stream) {
-        if (bytes.isEmpty && chunk.length >= 2) {
-          if (chunk[0] == 0x50 && chunk[1] == 0x4B) {
-            isZip = true;
-            break;
-          }
-        }
-        bytes.addAll(chunk);
-        if (bytes.length > 2 * 1024 * 1024) break; // 页面不可能这么大
+      if (pageResp.statusCode != 200 && pageResp.statusCode != 206) {
+        await pageResp.stream.listen(null).cancel();
+        throw LanzouException('下载失败（HTTP ${pageResp.statusCode}）');
       }
-      if (isZip) {
-        log?.call('文件页已是 APK，返回页面地址');
+      final type = pageResp.headers['content-type']
+          ?.split(';')
+          .first
+          .trim()
+          .toLowerCase();
+      if (type == 'application/octet-stream' ||
+          type == 'application/vnd.android.package-archive' ||
+          type == 'application/x-msdownload') {
+        await pageResp.stream.listen(null).cancel();
         return pageUri;
+      }
+      final bytes = <int>[];
+      await for (final chunk in pageResp.stream.timeout(_timeout)) {
+        bytes.addAll(chunk);
+        if (_installer(bytes)) return pageUri;
+        if (bytes.length > 2 * 1024 * 1024) break;
       }
 
       final text = latin1.decode(bytes);
@@ -345,6 +349,11 @@ class LanzouResolver {
     return Uri.tryParse(m.group(0)!);
   }
 
+  static bool _installer(List<int> bytes) =>
+      bytes.length >= 2 &&
+      ((bytes[0] == 0x50 && bytes[1] == 0x4B) ||
+          (bytes[0] == 0x4D && bytes[1] == 0x5A));
+
   // 下载到本地文件，回调进度
   Future<void> download(
     Uri url,
@@ -357,12 +366,40 @@ class LanzouResolver {
       req.headers['Referer'] = '${url.scheme}://${url.host}/';
       final resp = await _client.send(req).timeout(const Duration(seconds: 30));
       if (resp.statusCode != 200 && resp.statusCode != 206) {
+        await resp.stream.listen(null).cancel();
         throw LanzouException('下载失败（HTTP ${resp.statusCode}）');
       }
       final ctype = (resp.headers['content-type'] ?? '').toLowerCase();
-      if (ctype.contains('text/html')) {
-        // 可能是 WAF 挑战页，解出来再试
-        final body = await resp.stream.toBytes();
+      final body = <int>[];
+      var checkHtml = ctype.contains('html');
+      final total = resp.contentLength ?? -1;
+      final sink = out.openWrite();
+      var got = 0;
+      try {
+        await for (final chunk in resp.stream.timeout(
+          const Duration(seconds: 90),
+        )) {
+          if (isCancelled()) throw const UpdateCancelled();
+          if (checkHtml) {
+            body.addAll(chunk);
+            if (!_installer(body)) {
+              if (body.length >= 10000) break;
+              continue;
+            }
+            checkHtml = false;
+            sink.add(body);
+            got += body.length;
+          } else {
+            sink.add(chunk);
+            got += chunk.length;
+          }
+          onProgress(got, total);
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+      if (checkHtml) {
         final text = latin1.decode(body);
         if (attempt < 2 &&
             body.length < 10000 &&
@@ -377,22 +414,6 @@ class LanzouResolver {
         throw LanzouException('下载请求被拦截，请使用浏览器下载');
       }
 
-      final total = resp.contentLength ?? -1;
-      final sink = out.openWrite();
-      var got = 0;
-      try {
-        await for (final chunk in resp.stream.timeout(
-          const Duration(seconds: 90),
-        )) {
-          if (isCancelled()) throw const UpdateCancelled();
-          sink.add(chunk);
-          got += chunk.length;
-          onProgress(got, total);
-        }
-        await sink.flush();
-      } finally {
-        await sink.close();
-      }
       if (total > 0 && got != total) {
         throw LanzouException('下载不完整，请重试');
       }

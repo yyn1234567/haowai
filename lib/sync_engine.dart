@@ -388,16 +388,22 @@ class SyncEngine extends ChangeNotifier {
           notify: boardChanged,
         );
       }
-      cloud.pruneTombstones((entry) {
-        if (store.entryForAnnouncement(entry.announcementId) != null) {
-          return true;
-        }
-        if (entry.groupId.isNotEmpty &&
-            store.entryForRemote(entry.id, entry.groupId) != null) {
-          return true;
-        }
-        return store.entryOf(entry.id) != null;
-      });
+      late final announcements = {
+        for (final local in store.allEntries)
+          local.announcementId.isEmpty ? local.block.id : local.announcementId,
+      };
+      late final bindings = {
+        for (final local in store.allEntries)
+          for (final pair in local.syncIds.entries) (pair.key, pair.value),
+      };
+      cloud.pruneTombstones(
+        (entry) =>
+            store.entryOf(entry.id) != null ||
+            (entry.announcementId.isNotEmpty &&
+                announcements.contains(entry.announcementId)) ||
+            (entry.groupId.isNotEmpty &&
+                bindings.contains((entry.groupId, entry.id))),
+      );
       await cloud.commit();
       failure ??= await _pushDirty();
     } on ApiException catch (e) {
