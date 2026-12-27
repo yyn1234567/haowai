@@ -49,7 +49,7 @@ Future<void> main() async {
       if (!boardStore.canSweepResources || !cloudStore.loaded) return;
       unawaited(
         attachmentStore.sweep({
-          for (final b in boardStore.blocks)
+          for (final b in boardStore.resourceBlocks)
             for (final f in b.attachments) f.id,
           for (final c in boardStore.conflicts)
             for (final f in c.block.attachments) f.id,
@@ -70,7 +70,7 @@ Future<void> main() async {
       unawaited(
         ImageStore.instance.sweep(
           {
-            for (final b in boardStore.blocks) ...b.images,
+            for (final b in boardStore.resourceBlocks) ...b.images,
             for (final c in boardStore.conflicts) ...c.block.images,
           },
           stillValid: () =>

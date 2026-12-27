@@ -3,9 +3,11 @@ import 'dart:io' show Platform;
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import 'model.dart';
+import 'sync_revisions.dart';
 
 // 正式包走线上地址；--dart-define=SERVER=... 可在电脑上联调
 const kDefaultServer = String.fromEnvironment(
@@ -527,11 +529,13 @@ class Api {
 
   // ---------- 公告 ----------
 
+  SyncRevisions? syncRevisions;
+
   Future<Map<String, PullData>> pullAll({
     required Map<String, int> cursors,
     required String epoch,
   }) async {
-    if (cursors.isEmpty) return {};
+    syncRevisions = null;
     final c = Uri.encodeQueryComponent(jsonEncode(cursors));
     final e = Uri.encodeQueryComponent(epoch);
     final r = await _send(
@@ -554,11 +558,16 @@ class Api {
     final now =
         (data['now'] as num?)?.toInt() ??
         DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    syncRevisions = SyncRevisions.parse(data);
+    final byGroup = <String, List<RemoteBlock>>{};
+    for (final item in items) {
+      (byGroup[item.groupId] ??= []).add(item);
+    }
     final out = <String, PullData>{};
     for (final group in cursors.keys) {
       if (revsRaw is! Map || !revsRaw.containsKey(group)) continue;
       out[group] = PullData(
-        items: items.where((e) => e.groupId == group).toList(growable: false),
+        items: byGroup[group] ?? const [],
         rev: (revsRaw[group] as num?)?.toInt() ?? 0,
         epoch: epochOut,
         full: fullRaw is Map && fullRaw[group] == true,
@@ -588,6 +597,9 @@ class Api {
       if (announcementId.isNotEmpty) 'announcement_id': announcementId,
       if (originId.isNotEmpty) 'origin_id': originId,
     };
+    body['operation_id'] = sha256
+        .convert(utf8.encode(jsonEncode([remoteId, body])))
+        .toString();
     final r = await _send(
       () => _client.put(
         _u('/api/blocks/$remoteId'),
@@ -623,8 +635,11 @@ class Api {
     required int updatedAt,
     required String updatedBy,
   }) async {
+    final operation = sha256.convert(
+      utf8.encode(jsonEncode(['delete', id, groupId, baseVersion, updatedBy])),
+    );
     final u = _u(
-      '/api/blocks/$id?group=${Uri.encodeQueryComponent(groupId)}'
+      '/api/blocks/$id?operation_id=$operation&group=${Uri.encodeQueryComponent(groupId)}'
       '&base_version=$baseVersion'
       '&updated_at=$updatedAt&updated_by=${Uri.encodeQueryComponent(updatedBy)}',
     );

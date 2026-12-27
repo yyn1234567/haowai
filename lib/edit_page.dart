@@ -477,6 +477,8 @@ class _EditPageState extends State<EditPage> {
       await boardStore.update(
         id!,
         expectedUpdatedAt: _originalUpdatedAt,
+        cloudOnly: onBothSides && target == 'cloud',
+        localOnly: onBothSides && target == 'local',
         title: title,
         body: body,
         times: times,
@@ -506,7 +508,7 @@ class _EditPageState extends State<EditPage> {
             if (mounted) _snack('云端同步失败：${e.message}');
           }
         case 'local':
-          await syncEngine.editLocalOnly(id);
+          break;
       }
       if (!mounted) return;
       Navigator.of(context).pop(true);

@@ -7,6 +7,7 @@ class ChangelogEntry {
 }
 
 const appChangelog = <ChangelogEntry>[
+  ChangelogEntry('2.3.4', '进行了优化，接入安装包校验，提高安全性'),
   ChangelogEntry('2.3.3', '新增官网\n电脑端支持自动更新\n在客户端增加官网入口'),
   ChangelogEntry('2.3.2', '统一视觉规范，提高电脑端UI可读性'),
   ChangelogEntry('2.3.1', '重构电脑端安装引导样式\n修复电脑提醒不生效的bug\n修复了电脑端部分显示问题'),

@@ -69,6 +69,52 @@ class BlockBinding {
   final int version;
 }
 
+class PendingDelete {
+  const PendingDelete(
+    this.binding,
+    this.memberId, {
+    this.removeLocalId = '',
+    this.removeLocalAt = 0,
+  });
+  final BlockBinding binding;
+  final String memberId;
+  final String removeLocalId;
+  final int removeLocalAt;
+
+  Map<String, dynamic> toJson() => {
+    'group': binding.groupId,
+    'id': binding.remoteId,
+    'version': binding.version,
+    'member': memberId,
+    'local': removeLocalId,
+    'updated': removeLocalAt,
+  };
+
+  static PendingDelete? parse(Object? raw) {
+    if (raw
+        case {
+          'group': String group,
+          'id': String id,
+          'version': int version,
+          'member': String member,
+          'local': String local,
+          'updated': int updated,
+        }
+        when group.isNotEmpty &&
+            id.isNotEmpty &&
+            member.isNotEmpty &&
+            version >= 0) {
+      return PendingDelete(
+        BlockBinding(groupId: group, remoteId: id, version: version),
+        member,
+        removeLocalId: local,
+        removeLocalAt: updated,
+      );
+    }
+    return null;
+  }
+}
+
 // 本地一条公告 + 同步元数据
 //
 // 一条公告可以同时同步到多个群：syncIds 保存每个群对应的服务端行 id，
@@ -78,7 +124,8 @@ class StoredBlock {
     required this.block,
     Map<String, String>? syncIds,
     Map<String, int>? syncVersions,
-    this.dirty = false,
+    bool dirty = false,
+    Set<String>? pendingGroups,
     this.updatedAt = 0,
     this.updatedBy = '',
     this.authorId = '',
@@ -86,12 +133,17 @@ class StoredBlock {
     this.localOnly = false,
     String announcementId = '',
     Set<String>? conflictGroups,
-  }) : syncIds = syncIds ?? <String, String>{},
+  }) : pendingGroups =
+           pendingGroups ??
+           (dirty ? syncIds?.keys.toSet() : null) ??
+           <String>{},
+       syncIds = syncIds ?? <String, String>{},
        syncVersions = syncVersions ?? <String, int>{},
        announcementId = announcementId.isEmpty ? block.id : announcementId,
        conflictGroups = conflictGroups ?? <String>{};
 
   Block block;
+  Block? localBefore;
 
   // 群 id -> 服务端公告 id
   final Map<String, String> syncIds;
@@ -100,7 +152,13 @@ class StoredBlock {
   final Map<String, int> syncVersions;
 
   // 内容有改动还没推上去
-  bool dirty;
+  final Set<String> pendingGroups;
+  bool get dirty => pendingGroups.isNotEmpty;
+  set dirty(bool value) {
+    pendingGroups.clear();
+    if (!value) localBefore = null;
+    if (value) pendingGroups.addAll(syncIds.keys);
+  }
 
   int updatedAt;
   String updatedBy;
@@ -142,6 +200,8 @@ class StoredBlock {
     'sync_ids': syncIds,
     'sync_versions': syncVersions,
     'dirty': dirty,
+    if (localBefore != null) 'local_before': localBefore!.toJson(),
+    if (dirty) 'pending_groups': pendingGroups.toList(),
     'updatedAt': updatedAt,
     'updatedBy': updatedBy,
     'authorId': authorId,
@@ -175,20 +235,29 @@ class StoredBlock {
       versions.putIfAbsent(k, () => 0);
     }
     return StoredBlock(
-      block: block,
-      syncIds: ids,
-      syncVersions: versions,
-      dirty: (j['dirty'] as bool?) ?? false,
-      updatedAt: (j['updatedAt'] as num?)?.toInt() ?? 0,
-      updatedBy: (j['updatedBy'] as String?) ?? '',
-      authorId: (j['authorId'] as String?) ?? '',
-      originId: (j['originId'] as String?) ?? '',
-      localOnly: (j['localOnly'] as bool?) ?? false,
-      announcementId: (j['announcementId'] as String?) ?? '',
-      conflictGroups: (((j['conflictGroups'] as List?) ?? const []))
-          .whereType<String>()
-          .toSet(),
-    );
+        block: block,
+        syncIds: ids,
+        syncVersions: versions,
+        pendingGroups: j['pending_groups'] is List
+            ? (j['pending_groups'] as List)
+                  .whereType<String>()
+                  .where(ids.containsKey)
+                  .toSet()
+            : null,
+        dirty: (j['dirty'] as bool?) ?? false,
+        updatedAt: (j['updatedAt'] as num?)?.toInt() ?? 0,
+        updatedBy: (j['updatedBy'] as String?) ?? '',
+        authorId: (j['authorId'] as String?) ?? '',
+        originId: (j['originId'] as String?) ?? '',
+        localOnly: (j['localOnly'] as bool?) ?? false,
+        announcementId: (j['announcementId'] as String?) ?? '',
+        conflictGroups: (((j['conflictGroups'] as List?) ?? const []))
+            .whereType<String>()
+            .toSet(),
+      )
+      ..localBefore = j['local_before'] is Map
+          ? Block.fromJson(Map<String, dynamic>.from(j['local_before'] as Map))
+          : null;
   }
 }
 
@@ -205,6 +274,7 @@ class BoardStore extends ChangeNotifier {
   final Map<String, StoredBlock> _entries = {};
   List<String> _order = [];
   final Map<String, int> _cursors = {};
+  final Map<String, PendingDelete> pendingDeletes = {};
   String _epoch = '';
   String _deviceId = '';
   bool _loaded = false;
@@ -277,6 +347,25 @@ class BoardStore extends ChangeNotifier {
 
   // 全部条目，同步引擎做对账时用
   Iterable<StoredBlock> get allEntries => _entries.values;
+  Iterable<Block> get resourceBlocks sync* {
+    for (final e in allEntries) {
+      yield e.block;
+      if (e.localBefore != null) yield e.localBefore!;
+    }
+  }
+
+  void finishCloudEdit(StoredBlock e) {
+    final before = e.localBefore;
+    if (before == null ||
+        e.dirty ||
+        !e.uploaded ||
+        e.conflictGroups.isNotEmpty) {
+      return;
+    }
+    e.localBefore = null;
+    removeEntry(e.block.id);
+    addLocalCopy(before);
+  }
 
   // 数据文件异常时进入只读，避免把可恢复的数据覆盖成空库
   bool get readOnly => _blockWrites;
@@ -492,6 +581,13 @@ class BoardStore extends ChangeNotifier {
         if (v != null) _cursors['${e.key}'] = v;
       }
     }
+    pendingDeletes.clear();
+    if (obj['pending_deletes'] case List rows) {
+      for (final raw in rows) {
+        final task = PendingDelete.parse(raw);
+        if (task != null) pendingDeletes[task.binding.remoteId] = task;
+      }
+    }
     _epoch = (obj['epoch'] as String?) ?? '';
     _deviceId = (obj['device'] as String?) ?? '';
     return skipped;
@@ -513,6 +609,8 @@ class BoardStore extends ChangeNotifier {
     'schema': _schema,
     'device': _deviceId,
     'cursors': _cursors,
+    if (pendingDeletes.isNotEmpty)
+      'pending_deletes': pendingDeletes.values.map((e) => e.toJson()).toList(),
     'epoch': _epoch,
     'order': _order,
     'blocks': _entries.values.map((e) => e.toJson()).toList(),
@@ -724,6 +822,8 @@ class BoardStore extends ChangeNotifier {
   Future<void> update(
     String id, {
     int? expectedUpdatedAt,
+    bool cloudOnly = false,
+    bool localOnly = false,
     required String title,
     required String body,
     required List<BlockTime> times,
@@ -736,6 +836,15 @@ class BoardStore extends ChangeNotifier {
     if (e == null) return;
     if (expectedUpdatedAt != null && e.updatedAt != expectedUpdatedAt) {
       throw const BoardConflictException();
+    }
+    e.localBefore = cloudOnly ? e.localBefore ?? e.block : null;
+    if (localOnly) {
+      e.syncIds.clear();
+      e.syncVersions.clear();
+      e.conflictGroups.clear();
+      e.dirty = false;
+      e.localOnly = true;
+      e.announcementId = _newId();
     }
     e.block = Block(
       id: id,
@@ -789,6 +898,7 @@ class BoardStore extends ChangeNotifier {
           .toList(growable: false);
       if (stale.isEmpty) continue;
       for (final g in stale) {
+        e.pendingGroups.remove(g);
         e.syncIds.remove(g);
         e.syncVersions.remove(g);
         e.conflictGroups.remove(g);
@@ -812,6 +922,7 @@ class BoardStore extends ChangeNotifier {
       if (remoteId == null || keepRemoteIds.contains(remoteId)) continue;
       // version 0 是还没推上去的新绑定，不属于“全量同步后消失的旧行”
       if ((e.syncVersions[groupId] ?? 0) <= 0) continue;
+      e.pendingGroups.remove(groupId);
       e.syncIds.remove(groupId);
       e.syncVersions.remove(groupId);
       e.conflictGroups.remove(groupId);
@@ -957,7 +1068,7 @@ class BoardStore extends ChangeNotifier {
           keep.syncVersions.putIfAbsent(v.key, () => v.value);
         }
         keep.conflictGroups.addAll(other.conflictGroups);
-        keep.dirty = keep.dirty || other.dirty;
+        keep.pendingGroups.addAll(other.pendingGroups);
         if (keep.authorId.isEmpty) keep.authorId = other.authorId;
         if (keep.originId.isEmpty) keep.originId = other.originId;
         if (other.updatedAt > keep.updatedAt) {
@@ -1002,7 +1113,8 @@ class BoardStore extends ChangeNotifier {
 
   // 换服务器/重新登录后旧绑定全部失效：保留本地内容，清掉云端行 id 和同步标记
   Future<void> clearSyncBindings() async {
-    var changed = false;
+    var changed = pendingDeletes.isNotEmpty;
+    pendingDeletes.clear();
     for (final e in _entries.values) {
       if (e.syncIds.isEmpty && e.syncVersions.isEmpty && !e.dirty) continue;
       e.syncIds.clear();

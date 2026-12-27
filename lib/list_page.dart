@@ -35,6 +35,7 @@ import 'status.dart';
 import 'sync_dialog.dart';
 import 'sync_engine.dart';
 import 'sync_scheduler.dart';
+import 'sync_revisions.dart';
 import 'theme.dart';
 import 'ui.dart';
 import 'release_verifier.dart';
@@ -88,6 +89,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   bool _calendarSyncing = false;
   bool _calendarDirty = false;
   int _lastCalendarError = 0;
+  final _refresh = SyncRefresh();
   late final _scheduler = SyncScheduler(_runSync);
   (int, int, int, bool) get _syncView => (
     boardStore.revision,
@@ -124,7 +126,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       if (!hiddenStore.contains(c.id)) 'c:${c.id}:${c.changeTime}',
   };
   Future<void> _desktopRefresh(Set<String> previous) async {
-    await popupInbox.load(force: true);
     if (!mounted || !_started) return;
     if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
       await _pending();
@@ -524,7 +525,23 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     if (syncEngine.error == null) {
       final visibleBefore = groupStore.visibleIds.toSet();
       final groupRevision = groupStore.revision;
-      await groupStore.load(force: true, maxAge: const Duration(seconds: 30));
+      await _refresh.refresh(
+        revisions: _api.syncRevisions,
+        member: accountStore.memberId,
+        server: _api.baseUrl,
+        groupsReady: groupStore.loaded && groupStore.error == null,
+        popupsReady: popupInbox.loaded,
+        groups: () async {
+          final count = groupStore.fetchCount;
+          await groupStore.load(force: true);
+          return groupStore.fetchCount != count;
+        },
+        popups: () async {
+          final count = popupInbox.fetchCount;
+          await popupInbox.load(force: true);
+          return popupInbox.fetchCount != count;
+        },
+      );
       if (!mounted) return false;
       if (groupRevision != groupStore.revision) setState(() {});
       if (!setEquals(visibleBefore, groupStore.visibleIds.toSet())) {
@@ -537,8 +554,8 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     unawaited(popupReads.flush(_api, boardStore.deviceId));
     if (before != null) {
       unawaited(_desktopRefresh(before));
-    } else {
-      unawaited(popupInbox.load(force: true));
+    } else if (_started && syncEngine.error == null) {
+      unawaited(_pending());
     }
     if (syncEngine.error != null) {
       _setStatus(

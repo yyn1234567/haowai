@@ -331,6 +331,8 @@ class GroupStore extends ChangeNotifier {
   bool _publicBlocked = false;
   bool _loaded = false;
   Future<void>? _loadingFuture;
+  int _fetchCount = 0;
+  int get fetchCount => _fetchCount;
   String? _error;
   String? _cacheRaw;
   String? _snapshot;
@@ -443,6 +445,7 @@ class GroupStore extends ChangeNotifier {
         _loaded = true;
         return;
       }
+      _fetchCount++;
       final changed = applyRaw(raw, notify: false, network: true);
       await _saveCache();
       _loaded = true;

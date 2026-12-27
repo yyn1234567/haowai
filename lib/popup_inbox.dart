@@ -15,6 +15,8 @@ class PopupInbox extends ChangeNotifier {
   bool _loaded = false;
   int _revision = 0;
   Future<void>? _loading;
+  int _fetchCount = 0;
+  int get fetchCount => _fetchCount;
 
   List<PopupItem> get items =>
       _items.where((e) => e.important || e.saved).toList(growable: false);
@@ -58,6 +60,7 @@ class PopupInbox extends ChangeNotifier {
               )
               .toList()
             ..sort(_byNewest);
+      _fetchCount++;
       if (_loaded && listEquals(_items, items)) return;
       _items = List.unmodifiable(items);
       _loaded = true;

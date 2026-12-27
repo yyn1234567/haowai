@@ -24,6 +24,8 @@ class _RetryApi extends Api {
 
   int calls = 0;
   bool conflictFirst = true;
+  final puts = <String>[];
+  String? failGroup;
   bool pullFull = true;
   bool nullItem = false;
   String? itemUpdatedBy;
@@ -67,6 +69,8 @@ class _RetryApi extends Api {
     String announcementId = '',
   }) async {
     calls++;
+    puts.add(groupId);
+    if (groupId == failGroup) throw ApiException('超时');
     origins.add(originId);
     if (conflictFirst && calls == 1) {
       return PutOutcome(
@@ -303,6 +307,119 @@ void main() {
       if (mode == '部分成功') expect(entry.versionFor('g609'), 2);
     });
   }
+
+  test('部分群上传成功后重启只续传失败群，编辑后重新覆盖全部绑定', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-pending-');
+    addTearDown(() => dir.delete(recursive: true));
+    final api = _RetryApi()
+      ..conflictFirst = false
+      ..pullFull = false
+      ..failGroup = 'g609';
+    final (store, _, engine) = await _engine(dir, api);
+    final block = await store.create(
+      title: '稿',
+      body: '',
+      times: const [BlockTime(start: 1000)],
+    );
+    await expectLater(
+      engine.setSyncGroups(block.id, {'public', 'g609'}),
+      throwsA(isA<ApiException>()),
+    );
+    final (restored, _, retry) = await _engine(dir, api);
+    final entry = restored.entryOf(block.id)!;
+    expect(entry.pendingGroups, {'g609'});
+    api.failGroup = null;
+    await retry.sync();
+    expect(api.puts, ['public', 'g609', 'g609']);
+    expect(entry.dirty, isFalse);
+    await restored.markDirty(block.id);
+    await retry.sync();
+    expect(api.puts.skip(3), ['public', 'g609']);
+  });
+
+  test('仅云端编辑中断后重启续传，原稿留在本机', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-cloud-retry-');
+    addTearDown(() => dir.delete(recursive: true));
+    final api = _RetryApi()
+      ..conflictFirst = false
+      ..pullFull = false
+      ..failGroup = 'g609';
+    final (store, _, engine) = await _engine(dir, api);
+    final block = await store.create(
+      title: '原稿',
+      body: '',
+      times: const [BlockTime(start: 1000)],
+    );
+    await store.setBinding(block.id, 'public', 'r1', 1);
+    await store.setBinding(block.id, 'g609', 'r2', 2);
+    await store.update(
+      block.id,
+      title: '新稿',
+      body: '',
+      times: block.times,
+      cloudOnly: true,
+    );
+    await expectLater(
+      engine.editCloudOnly(block.id, block),
+      throwsA(isA<ApiException>()),
+    );
+    api.failGroup = null;
+    final (restored, _, retry) = await _engine(dir, api);
+    expect(restored.resourceBlocks.map((b) => b.title), ['新稿', '原稿']);
+    await retry.sync();
+    expect(restored.blocks.single.title, '原稿');
+    expect(api.puts, ['public', 'g609', 'g609']);
+  });
+
+  test('多群删除失败重启保留原始版本，只删未完成群', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-delete-retry-');
+    addTearDown(() => dir.delete(recursive: true));
+    final api = _RetryApi()..pullFull = false;
+    final (store, _, engine) = await _engine(dir, api);
+    final block = await store.create(
+      title: '稿',
+      body: '',
+      times: const [BlockTime(start: 1000)],
+    );
+    await store.setBinding(block.id, 'public', 'r1', 3);
+    await store.setBinding(block.id, 'g609', 'r2', 7);
+    api.onDelete = (id, _, _) {
+      if (id == 'r2') throw ApiException('超时');
+      return const DeleteOutcome(conflict: false);
+    };
+    await expectLater(
+      engine.deleteBoth(block.id),
+      throwsA(isA<ApiException>()),
+    );
+    final (restored, _, retry) = await _engine(dir, api);
+    expect(restored.pendingDeletes.keys, ['r2']);
+    api.onDelete = (id, _, version) {
+      expect(version, 7);
+      return const DeleteOutcome(conflict: false);
+    };
+    await retry.sync();
+    expect(restored.pendingDeletes, isEmpty);
+    expect(restored.entryOf(block.id), isNull);
+    expect(api.deletes, ['r1', 'r2', 'r2']);
+  });
+
+  test('在线编辑遇到另一设备修改时不自动提高版本重写', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-edit-');
+    addTearDown(() => dir.delete(recursive: true));
+    final api = _RetryApi();
+    final (_, cloud, engine) = await _engine(dir, api);
+    await expectLater(
+      engine.editCloudBlock(
+        _block('r1', '新稿'),
+        remoteId: 'r1',
+        groupId: 'public',
+        baseVersion: 2,
+      ),
+      throwsA(isA<ApiException>().having((e) => e.status, 'status', 409)),
+    );
+    expect(api.puts, ['public']);
+    expect(cloud.entryOf('r1')?.version, 3);
+  });
 
   test('重启时只复用与云端镜像一致的游标', () async {
     final dir = await Directory.systemTemp.createTemp('haowai-cursors-');
