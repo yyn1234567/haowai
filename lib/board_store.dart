@@ -709,37 +709,57 @@ class BoardStore extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> addConflictCopy(Block block, {String reason = ''}) async {
-    _conflicts.insert(
-      0,
-      ConflictCopy(time: _nowMs(), block: block, reason: reason),
-    );
-    while (_conflicts.length > _maxConflicts) {
-      _conflicts.removeLast();
-    }
-    notifyListeners();
-    await _saveConflicts();
+  Future<void> _conflictQueue = Future.value();
+
+  Future<void> addConflictCopy(Block block, {String reason = ''}) =>
+      _writeConflicts(
+        () => [
+          ConflictCopy(time: _nowMs(), block: block, reason: reason),
+          ..._conflicts.take(_maxConflicts - 1),
+        ],
+      );
+
+  Future<void> clearConflicts() => _writeConflicts(() => []);
+
+  Future<void> _writeConflicts(List<ConflictCopy> Function() change) {
+    final result = _conflictQueue.then((_) async {
+      final f = _conflictsFile;
+      if (f == null || _blockWrites) throw BoardStoreException('无法保存冲突记录');
+      final next = change();
+      try {
+        await f.parent.create(recursive: true);
+        final tmp = File('${f.path}.tmp');
+        await tmp.writeAsString(jsonEncode(next), flush: true);
+        await tmp.rename(f.path);
+      } catch (_) {
+        throw BoardStoreException('无法保存冲突记录');
+      }
+      _conflicts
+        ..clear()
+        ..addAll(next);
+      notifyListeners();
+    });
+    _conflictQueue = result.catchError((Object _) {});
+    return result;
   }
 
-  Future<void> clearConflicts() async {
-    if (_conflicts.isEmpty) return;
-    _conflicts.clear();
-    notifyListeners();
-    await _saveConflicts();
+  Future<Block> saveConflictLocally(ConflictCopy copy) async {
+    return saveDraft(copy.block, localOnly: true);
   }
 
-  Future<void> _saveConflicts() async {
-    final f = _conflictsFile;
-    if (f == null) return;
+  Future<Block> saveDraft(Block draft, {bool localOnly = false}) async {
+    if (_blockWrites || !_loaded) throw BoardStoreException('无法保存公告');
+    final block = addLocalCopy(draft, localOnly: localOnly);
     try {
-      await f.parent.create(recursive: true);
-      final raw = jsonEncode(_conflicts.map((e) => e.toJson()).toList());
-      final tmp = File('${f.path}.tmp');
-      await tmp.writeAsString(raw, flush: true);
-      await tmp.rename(f.path);
-    } catch (_) {
-      // 冲突副本写文件失败不影响本地内容；内存里还留着这一份
+      await flush();
+    } on BoardStoreException {
+      if (identical(entryOf(block.id)?.block, block)) {
+        removeEntry(block.id);
+        notifyListeners();
+      }
+      rethrow;
     }
+    return block;
   }
 
   // ---------- 本机修改 ----------
@@ -833,10 +853,11 @@ class BoardStore extends ChangeNotifier {
     List<BlockLink> links = const [],
   }) async {
     final e = _entries[id];
-    if (e == null) return;
+    if (e == null) throw const BoardConflictException();
     if (expectedUpdatedAt != null && e.updatedAt != expectedUpdatedAt) {
       throw const BoardConflictException();
     }
+    final previous = StoredBlock.fromJson(e.toJson());
     e.localBefore = cloudOnly ? e.localBefore ?? e.block : null;
     if (localOnly) {
       e.syncIds.clear();
@@ -859,8 +880,17 @@ class BoardStore extends ChangeNotifier {
     e.updatedAt = _nowMs();
     e.updatedBy = _deviceId;
     if (e.uploaded) e.dirty = true;
+    final submitted = e.block;
+    try {
+      await _save();
+    } on BoardStoreException {
+      if (identical(_entries[id], e) && identical(e.block, submitted)) {
+        _entries[id] = previous;
+        notifyListeners();
+      }
+      rethrow;
+    }
     notifyListeners();
-    await _save();
   }
 
   Future<void> delete(String id) async {
@@ -949,6 +979,7 @@ class BoardStore extends ChangeNotifier {
     Block source, {
     String authorId = '',
     String originId = '',
+    bool localOnly = false,
   }) {
     final block = Block(
       id: _newId(),
@@ -966,6 +997,7 @@ class BoardStore extends ChangeNotifier {
       updatedBy: _deviceId,
       authorId: authorId,
       originId: originId,
+      localOnly: localOnly,
     );
     _insertByTime(block.id);
     notifyListeners();

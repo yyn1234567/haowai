@@ -1,3 +1,5 @@
+import 'sync_metrics.dart';
+
 class SyncRevisions {
   const SyncRevisions(this.epoch, this.groups, this.messages, this.popups);
   final String epoch;
@@ -16,6 +18,40 @@ class SyncRevisions {
   }
 }
 
+class RevisionLoader {
+  Future<bool>? _running;
+  Record? _target;
+  int _generation = 0;
+
+  void reset() {
+    _generation++;
+    _running = null;
+    _target = null;
+  }
+
+  Future<bool> run(Future<bool> Function() fetch, {Record? target}) async {
+    final generation = _generation;
+    while (_running != null) {
+      final current = _running!;
+      if (target == null || target == _target) return current;
+      await current;
+      if (generation != _generation) return false;
+    }
+    _target = target;
+    final task = _running = fetch();
+    try {
+      return await task;
+    } finally {
+      if (identical(_running, task)) {
+        _running = null;
+        _target = null;
+      }
+    }
+  }
+
+  Future<bool>? get running => _running;
+}
+
 class SyncRefresh {
   (String, String, String, int, int)? _groups;
   (String, String, String, int)? _popups;
@@ -24,8 +60,8 @@ class SyncRefresh {
     required SyncRevisions? revisions,
     required String server,
     required String member,
-    required Future<bool> Function() groups,
-    required Future<bool> Function() popups,
+    required Future<bool> Function(Record?) groups,
+    required Future<bool> Function(Record?) popups,
     required bool groupsReady,
     required bool popupsReady,
   }) async {
@@ -37,14 +73,22 @@ class SyncRefresh {
     Future<void> loadGroups() async {
       if (!groupsReady || g == null || g != _groups) {
         _groups = null;
-        if (await groups()) _groups = g;
+        if (await groups(g)) {
+          _groups = g;
+        } else {
+          SyncMetrics.current?.failed = true;
+        }
       }
     }
 
     Future<void> loadPopups() async {
       if (!popupsReady || p == null || p != _popups) {
         _popups = null;
-        if (await popups()) _popups = p;
+        if (await popups(p)) {
+          _popups = p;
+        } else {
+          SyncMetrics.current?.failed = true;
+        }
       }
     }
 

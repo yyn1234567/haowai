@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:haowai/model.dart';
 import 'package:haowai/reminder.dart';
+import 'package:haowai/reminder_scheduler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Block _block(String id, List<BlockTime> times) =>
@@ -10,8 +13,56 @@ Block _block(String id, List<BlockTime> times) =>
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('提醒同步串行合并，去重错误，销毁后停止', (tester) async {
+    final first = Completer<CalendarSyncResult>();
+    var calls = 0;
+    var errors = 0;
+    final scheduler = ReminderScheduler(
+      immediate: true,
+      sync: () async {
+        calls++;
+        if (calls == 1) return first.future;
+        return const CalendarSyncResult(-1);
+      },
+      onError: (_) => errors++,
+    );
+    scheduler
+      ..schedule()
+      ..schedule()
+      ..schedule();
+    expect(calls, 1);
+    first.complete(const CalendarSyncResult(-1));
+    await tester.pump();
+    expect(calls, 2);
+    expect(errors, 1);
+    scheduler
+      ..dispose()
+      ..schedule();
+    expect(calls, 2);
+  });
+
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+  });
+
+  test('改期跟随原时间项，交换不覆盖，删除后重建不复用提醒', () async {
+    final store = ReminderStore();
+    await store.load();
+    await store.setLeads('a', 100000, [900]);
+    await store.setLeads('a', 200000, [60]);
+    await store.setLeads('a', 300000, [0]);
+    final rev = store.calendarRevision;
+    await store.remapTimes('a', {200000: 100000, 100000: 200000});
+    expect(store.calendarRevision, rev + 1);
+    await store.remapTimes('a', {100000: 100000, 200000: 200000});
+    expect(store.calendarRevision, rev + 1);
+    final reopened = ReminderStore();
+    await reopened.load();
+    expect(reopened.leadsOf('a', 100000), [60]);
+    expect(reopened.leadsOf('a', 200000), [900]);
+    expect(reopened.leadsOf('a', 300000), isEmpty);
+    await reopened.remapTimes('a', {});
+    expect(reopened.hasReminder('a'), isFalse);
   });
 
   test('提醒按时间保存，一个时间可以有多个提前量', () async {

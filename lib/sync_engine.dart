@@ -998,7 +998,11 @@ class SyncEngine extends ChangeNotifier {
         store.entryForRemote(item.entry.id, item.entry.groupId) ??
         store.entryForAnnouncement(item.announcementId);
     if (local != null && !local.block.sameContent(cloud)) {
-      await store.addConflictCopy(local.block, reason: '云端版本更新');
+      final original = local.block;
+      await store.addConflictCopy(original, reason: '云端版本更新');
+      if (!identical(store.entryOf(original.id)?.block, original)) {
+        throw const BoardConflictException();
+      }
     }
     await _adoptItem(item);
     await store.commit();

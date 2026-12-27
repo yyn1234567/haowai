@@ -23,6 +23,8 @@ class ApplicationsPage extends StatefulWidget {
 class _ApplicationsPageState extends State<ApplicationsPage> {
   bool _busy = false;
   bool _clearing = false;
+  bool _loading = false;
+  bool _failed = false;
 
   @override
   void initState() {
@@ -44,13 +46,18 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
   }
 
   Future<void> _reload() async {
-    try {
-      await Future.wait([
-        groupStore.load(force: true),
-        popupInbox.load(force: true),
-      ]);
-      await groupStore.markMessagesRead();
-    } catch (_) {}
+    if (_loading) return;
+    setState(() => _loading = true);
+    final results = await Future.wait([
+      groupStore.refresh(),
+      popupInbox.refresh(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _failed = results.contains(false);
+    });
+    if (results.first) await groupStore.markMessagesRead();
   }
 
   Future<void> _act(Future<void> Function() run) async {
@@ -359,10 +366,23 @@ class _ApplicationsPageState extends State<ApplicationsPage> {
                   Padding(
                     padding: const EdgeInsets.only(top: 120),
                     child: Center(
-                      child: Text(
-                        '暂无消息',
-                        style: TextStyle(fontSize: 15, color: colors.meta),
-                      ),
+                      child: _loading
+                          ? const SizedBox.square(
+                              dimension: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : _failed
+                          ? TextButton(
+                              onPressed: _reload,
+                              child: const Text('重试'),
+                            )
+                          : Text(
+                              '暂无消息',
+                              style: TextStyle(
+                                fontSize: 15,
+                                color: colors.meta,
+                              ),
+                            ),
                     ),
                   ),
                 ],

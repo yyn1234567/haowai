@@ -4,19 +4,22 @@ import 'account.dart';
 import 'api.dart';
 import 'board_store.dart';
 import 'popup_flow.dart';
+import 'sync_revisions.dart';
+import 'sync_metrics.dart';
 
 class PopupInbox extends ChangeNotifier {
   PopupInbox([this._api, this._deviceId]);
 
-  final Api? _api;
+  Api? _api;
+  @visibleForTesting
+  set apiForTest(Api? api) => _api = api;
+
   final String Function()? _deviceId;
 
   List<PopupItem> _items = const [];
   bool _loaded = false;
   int _revision = 0;
-  Future<void>? _loading;
-  int _fetchCount = 0;
-  int get fetchCount => _fetchCount;
+  final _loader = RevisionLoader();
 
   List<PopupItem> get items =>
       _items.where((e) => e.important || e.saved).toList(growable: false);
@@ -36,23 +39,26 @@ class PopupInbox extends ChangeNotifier {
       }
       return Future<void>.value();
     }
-    final running = _loading;
+    final running = _loader.running;
     if (running != null) return running;
     if (_loaded && !force) return Future<void>.value();
-    final future = _load();
-    _loading = future;
-    return future.whenComplete(() {
-      if (identical(_loading, future)) _loading = null;
-    });
+    return refresh();
   }
 
-  Future<void> _load() async {
+  Future<bool> refresh([Record? target]) {
+    if (!accountStore.online) return Future.value(false);
+    return _loader.run(_load, target: target);
+  }
+
+  Future<bool> _load() async {
     try {
       final revision = _revision;
       final member = accountStore.memberId;
       await popupReads.load();
       final raw = await (_api ?? appApi).popups(device: _device, inbox: true);
-      if (revision != _revision || member != accountStore.memberId) return;
+      if (revision != _revision || member != accountStore.memberId) {
+        return false;
+      }
       final items =
           raw
               .map(
@@ -60,12 +66,17 @@ class PopupInbox extends ChangeNotifier {
               )
               .toList()
             ..sort(_byNewest);
-      _fetchCount++;
-      if (_loaded && listEquals(_items, items)) return;
+      if (_loaded && listEquals(_items, items)) {
+        SyncMetrics.current?.unchangedRefreshes++;
+        return true;
+      }
       _items = List.unmodifiable(items);
       _loaded = true;
       notifyListeners();
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> favorite(PopupItem item, Api api, String device) async {
@@ -118,7 +129,7 @@ class PopupInbox extends ChangeNotifier {
     _revision++;
     _items = const [];
     _loaded = false;
-    _loading = null;
+    _loader.reset();
     notifyListeners();
   }
 }

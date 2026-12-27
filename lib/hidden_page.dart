@@ -57,6 +57,7 @@ class _HiddenPageState extends State<HiddenPage> {
               ),
             )
           : ListView.builder(
+              key: const PageStorageKey('hidden'),
               padding: const EdgeInsets.only(bottom: 24),
               itemCount: items.length,
               itemBuilder: (context, i) {

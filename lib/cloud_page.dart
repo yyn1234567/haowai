@@ -18,6 +18,7 @@ class CloudPage extends StatefulWidget {
     required this.groupNameOf,
     this.conflicts = const [],
     this.onClearConflicts,
+    this.onOpenConflict,
   });
 
   final List<CloudItem> items;
@@ -28,6 +29,7 @@ class CloudPage extends StatefulWidget {
   final String Function(String groupId) groupNameOf;
   final List<ConflictCopy> conflicts;
   final Future<void> Function()? onClearConflicts;
+  final ValueChanged<ConflictCopy>? onOpenConflict;
 
   @override
   State<CloudPage> createState() => _CloudPageState();
@@ -39,7 +41,10 @@ class _CloudPageState extends State<CloudPage> {
   @override
   void didUpdateWidget(covariant CloudPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_group.isNotEmpty && !widget.items.any((e) => _inGroup(e, _group))) {
+    if (_group.isNotEmpty &&
+        !widget.items.any(
+          (e) => !widget.hiddenIds.contains(e.id) && _inGroup(e, _group),
+        )) {
       _group = '';
     }
   }
@@ -60,12 +65,10 @@ class _CloudPageState extends State<CloudPage> {
 
   @override
   Widget build(BuildContext context) {
-    final all = widget.items;
-    final visible = _filtered(
-      all
-          .where((e) => !widget.hiddenIds.contains(e.id))
-          .toList(growable: false),
-    );
+    final all = widget.items
+        .where((e) => !widget.hiddenIds.contains(e.id))
+        .toList(growable: false);
+    final visible = _filtered(all);
     final groups = <String, String>{};
     for (final item in all) {
       final ids = item.groupIds.isNotEmpty
@@ -85,58 +88,85 @@ class _CloudPageState extends State<CloudPage> {
 
     return RefreshIndicator(
       onRefresh: widget.onRefresh,
-      child: ListView(
+      child: CustomScrollView(
+        key: PageStorageKey('cloud:$_group'),
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.only(bottom: 120),
-        children: [
+        slivers: [
           if (groupIds.length > 1)
-            SizedBox(
-              height: 44,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.fromLTRB(
-                  AppSpace.gutter,
-                  8,
-                  AppSpace.gutter,
-                  0,
-                ),
-                children: [
-                  _GroupPill(
-                    label: '全部',
-                    selected: _group.isEmpty,
-                    onTap: () => setState(() => _group = ''),
+            SliverToBoxAdapter(
+              child: SizedBox(
+                height: 44,
+                child: ListView(
+                  key: const PageStorageKey('filters'),
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpace.gutter,
+                    8,
+                    AppSpace.gutter,
+                    0,
                   ),
-                  for (final id in groupIds)
+                  children: [
                     _GroupPill(
-                      label: groups[id]!,
-                      selected: _group == id,
-                      onTap: () => setState(() => _group = id),
+                      label: '全部',
+                      selected: _group.isEmpty,
+                      onTap: () => setState(() => _group = ''),
                     ),
-                ],
+                    for (final id in groupIds)
+                      _GroupPill(
+                        label: groups[id]!,
+                        selected: _group == id,
+                        onTap: () => setState(() => _group = id),
+                      ),
+                  ],
+                ),
               ),
             ),
-          if (visible.isEmpty) _empty(context),
-          for (final item in visible)
-            CloudTile(
-              item: item,
-              groupName: _nameOf(item),
-              onTap: () => widget.onOpen(item),
-            ),
+          if (visible.isEmpty) SliverToBoxAdapter(child: _empty(context)),
+          SliverList.builder(
+            itemCount: visible.length,
+            itemBuilder: (context, index) {
+              final item = visible[index];
+              return CloudTile(
+                key: ValueKey(item.id),
+                item: item,
+                groupName: _nameOf(item),
+                onTap: () => widget.onOpen(item),
+              );
+            },
+          ),
           if (widget.conflicts.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            const SectionHeader('冲突记录'),
-            for (final c in widget.conflicts) _conflictRow(context, c),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpace.m),
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: TextButton(
-                  onPressed: widget.onClearConflicts,
-                  child: const Text('清除记录', style: TextStyle(fontSize: 13)),
+            const SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [SizedBox(height: 8), SectionHeader('冲突记录')],
+              ),
+            ),
+            SliverList.builder(
+              itemCount: widget.conflicts.length,
+              itemBuilder: (context, index) {
+                final copy = widget.conflicts[index];
+                return InkWell(
+                  onTap: widget.onOpenConflict == null
+                      ? null
+                      : () => widget.onOpenConflict!(copy),
+                  child: _conflictRow(context, copy),
+                );
+              },
+            ),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpace.m),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: widget.onClearConflicts,
+                    child: const Text('清除记录', style: TextStyle(fontSize: 13)),
+                  ),
                 ),
               ),
             ),
           ],
+          const SliverToBoxAdapter(child: SizedBox(height: 120)),
         ],
       ),
     );

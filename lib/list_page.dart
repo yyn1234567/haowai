@@ -30,11 +30,13 @@ import 'popup_settings.dart';
 import 'preview_page.dart';
 import 'profile_page.dart';
 import 'reminder.dart';
+import 'reminder_scheduler.dart';
 import 'settings_page.dart';
 import 'status.dart';
 import 'sync_dialog.dart';
 import 'sync_engine.dart';
 import 'sync_scheduler.dart';
+import 'sync_metrics.dart';
 import 'sync_revisions.dart';
 import 'theme.dart';
 import 'ui.dart';
@@ -72,6 +74,8 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   // 本机“已完成”的公告 id，只存这台手机
   final Set<String> _completed = {};
 
+  final _cloudKey = GlobalKey();
+  final _hiddenBucket = PageStorageBucket();
   final ScrollController _scrollController = ScrollController();
 
   // 0 = 我的，1 = 云端
@@ -85,10 +89,18 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
 
   // 本机保存失败提示、日历同步防抖、前台定时同步
   int _lastSaveErrorSeq = 0;
-  Timer? _calendarDebounce;
-  bool _calendarSyncing = false;
-  bool _calendarDirty = false;
-  int _lastCalendarError = 0;
+  late final _calendar = ReminderScheduler(
+    immediate: isWindowsClient,
+    sync: () async {
+      if (!boardStore.loaded ||
+          boardStore.readOnly ||
+          (_items.isEmpty && reminderStore.hasReminders)) {
+        return null;
+      }
+      return reminderStore.syncNative(_items, _nowSec);
+    },
+    onError: _showCalendarError,
+  );
   final _refresh = SyncRefresh();
   late final _scheduler = SyncScheduler(_runSync);
   (int, int, int, bool) get _syncView => (
@@ -172,7 +184,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     if (!mounted) return;
     if (reminderStore.calendarRevision != _reminderRev) {
       _reminderRev = reminderStore.calendarRevision;
-      _scheduleCalendarSync();
+      _calendar.schedule();
     }
     setState(() {});
   }
@@ -189,7 +201,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     if (!mounted) return;
     _refreshItems();
     _checkSaveError();
-    _scheduleCalendarSync();
+    _calendar.schedule();
     setState(() {});
   }
 
@@ -220,47 +232,6 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     }
   }
 
-  // 日历同步防抖：批量导入、连续编辑时合并成一次原生调用
-  void _scheduleCalendarSync() {
-    if (!boardStore.loaded || boardStore.readOnly) return;
-    _calendarDebounce?.cancel();
-    if (isWindowsClient) {
-      unawaited(_syncReminders());
-      return;
-    }
-    _calendarDebounce = Timer(const Duration(milliseconds: 500), () {
-      unawaited(_syncReminders());
-    });
-  }
-
-  Future<void> _syncReminders() async {
-    if (!boardStore.loaded || boardStore.readOnly) return;
-    if (_calendarSyncing) {
-      _calendarDirty = true;
-      return;
-    }
-    // 本地库是完整快照；空列表 + 有提醒时仍保护一下，避免异常数据清空日历
-    if (_items.isEmpty && reminderStore.hasReminders) return;
-    _calendarSyncing = true;
-    try {
-      final result = await reminderStore.syncNative(_items, _nowSec);
-      if (!result.ok) {
-        if (result.code != _lastCalendarError) {
-          _lastCalendarError = result.code;
-          _showCalendarError(result);
-        }
-      } else {
-        _lastCalendarError = 0;
-      }
-    } finally {
-      _calendarSyncing = false;
-      if (mounted && _calendarDirty) {
-        _calendarDirty = false;
-        _scheduleCalendarSync();
-      }
-    }
-  }
-
   void _showCalendarError(CalendarSyncResult result) {
     if (!mounted) return;
     // 只有“开过又被关掉”才提示
@@ -284,7 +255,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       SnackBar(
         content: Text(result.message),
         duration: const Duration(seconds: 6),
-        action: SnackBarAction(label: '重试', onPressed: _scheduleCalendarSync),
+        action: SnackBarAction(label: '重试', onPressed: _calendar.schedule),
       ),
     );
   }
@@ -379,7 +350,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     hiddenStore.removeListener(_onHiddenChanged);
     _statusTimer?.cancel();
     _clockTimer?.cancel();
-    _calendarDebounce?.cancel();
+    _calendar.dispose();
     _scheduler.dispose();
     _scrollController.dispose();
     _status.dispose();
@@ -410,7 +381,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() => _loading = false);
     _checkSaveError();
-    _scheduleCalendarSync();
+    _calendar.schedule();
 
     _clockTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (!mounted) return;
@@ -511,7 +482,10 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
   // 后台定时同步用 silent：只在失败时亮状态条，成功就安静地收尾
   Future<void> _sync() => _scheduler.request();
 
-  Future<bool> _runSync(bool silent) async {
+  Future<bool> _runSync(bool silent) =>
+      SyncMetrics.measure(() => _syncRound(silent));
+
+  Future<bool> _syncRound(bool silent) async {
     if (!mounted) return false;
     if (!accountStore.online) {
       _setStatus(AppStatus.offline, autoClear: false);
@@ -531,16 +505,8 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
         server: _api.baseUrl,
         groupsReady: groupStore.loaded && groupStore.error == null,
         popupsReady: popupInbox.loaded,
-        groups: () async {
-          final count = groupStore.fetchCount;
-          await groupStore.load(force: true);
-          return groupStore.fetchCount != count;
-        },
-        popups: () async {
-          final count = popupInbox.fetchCount;
-          await popupInbox.load(force: true);
-          return popupInbox.fetchCount != count;
-        },
+        groups: groupStore.refresh,
+        popups: popupInbox.refresh,
       );
       if (!mounted) return false;
       if (groupRevision != groupStore.revision) setState(() {});
@@ -550,7 +516,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
       }
     }
     _showApprovedToasts();
-    _scheduleCalendarSync();
+    _calendar.schedule();
     unawaited(popupReads.flush(_api, boardStore.deviceId));
     if (before != null) {
       unawaited(_desktopRefresh(before));
@@ -914,9 +880,50 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     setState(() {});
   }
 
+  Future<void> _openConflict(ConflictCopy copy) async {
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => PreviewPage(
+          api: _api,
+          block: copy.block,
+          nowSec: _nowSec,
+          readOnly: true,
+          actions: [
+            PreviewAction(
+              label: '另存到本地',
+              onPressed: () async {
+                await boardStore.saveConflictLocally(copy);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _clearConflicts() async {
+    final confirmed = await showAppConfirm(
+      context,
+      title: '清除全部冲突记录？',
+      confirmLabel: '清除',
+      destructive: true,
+    );
+    if (!mounted || !confirmed) return;
+    try {
+      await boardStore.clearConflicts();
+    } on BoardStoreException catch (e) {
+      _snack('$e');
+    }
+  }
+
   Future<void> _openHidden() async {
     await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => HiddenPage(onOpen: _openCloudPreview)),
+      MaterialPageRoute(
+        builder: (_) => PageStorage(
+          bucket: _hiddenBucket,
+          child: HiddenPage(onOpen: _openCloudPreview),
+        ),
+      ),
     );
     if (mounted) setState(() {});
   }
@@ -942,6 +949,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
         ? _loading
               ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
               : CloudPage(
+                  key: _cloudKey,
                   items: cloudItems,
                   nowSec: _nowSec,
                   onRefresh: () => _sync(),
@@ -949,7 +957,8 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
                   hiddenIds: hiddenStore.ids,
                   groupNameOf: groupStore.nameOf,
                   conflicts: boardStore.conflicts,
-                  onClearConflicts: () => boardStore.clearConflicts(),
+                  onOpenConflict: _openConflict,
+                  onClearConflicts: _clearConflicts,
                 )
         : const SizedBox.shrink();
     final home = Stack(
@@ -1213,6 +1222,7 @@ class _ListPageState extends State<ListPage> with WidgetsBindingObserver {
     return RefreshIndicator(
       onRefresh: () => _sync(),
       child: ListView.builder(
+        key: const PageStorageKey('mine'),
         controller: _scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.only(bottom: 96),

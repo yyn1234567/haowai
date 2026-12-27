@@ -6,6 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'account.dart';
 import 'api.dart';
+import 'sync_revisions.dart';
+import 'sync_metrics.dart';
 
 class GroupMember {
   const GroupMember({
@@ -330,9 +332,7 @@ class GroupStore extends ChangeNotifier {
   int _ownedGroups = 0;
   bool _publicBlocked = false;
   bool _loaded = false;
-  Future<void>? _loadingFuture;
-  int _fetchCount = 0;
-  int get fetchCount => _fetchCount;
+  final _loader = RevisionLoader();
   String? _error;
   String? _cacheRaw;
   String? _snapshot;
@@ -405,6 +405,11 @@ class GroupStore extends ChangeNotifier {
       _incoming.length +
       _messages.where((m) => !m.read).length;
 
+  Future<bool> refresh([Record? target]) {
+    if (!accountStore.online) return Future.value(false);
+    return _loader.run(_load, target: target);
+  }
+
   Future<void> load({bool force = false, Duration? maxAge}) {
     if (!accountStore.online) {
       _clear();
@@ -413,7 +418,7 @@ class GroupStore extends ChangeNotifier {
       return Future<void>.value();
     }
     // 已经有一次加载在跑：等它，别让调用方拿到“空群组”继续做绑定清理
-    final running = _loadingFuture;
+    final running = _loader.running;
     if (running != null) return running;
     if (_loaded && !force) return Future<void>.value();
     final last = _lastNetworkLoad;
@@ -423,9 +428,7 @@ class GroupStore extends ChangeNotifier {
         DateTime.now().difference(last) < maxAge) {
       return Future<void>.value();
     }
-    final future = _load();
-    _loadingFuture = future;
-    return future.whenComplete(() => _loadingFuture = null);
+    return refresh();
   }
 
   Future<void> loadCache() async {
@@ -433,41 +436,30 @@ class GroupStore extends ChangeNotifier {
     await _loadCache();
   }
 
-  Future<void> _load() async {
-    await _ensureWatchLoaded();
+  Future<bool> _load() async {
     final generation = _generation;
+    await _ensureWatchLoaded();
+    if (generation != _generation) return false;
     final wasLoaded = _loaded;
     final hadError = _error != null;
-    _error = null;
     try {
       final raw = await _client.groups();
-      if (generation != _generation) {
-        _loaded = true;
-        return;
-      }
-      _fetchCount++;
+      if (generation != _generation) return false;
       final changed = applyRaw(raw, notify: false, network: true);
+      _error = null;
       await _saveCache();
-      _loaded = true;
+      if (generation != _generation) return false;
+      if (wasLoaded && !changed) SyncMetrics.current?.unchangedRefreshes++;
       if (changed || !wasLoaded || hadError) notifyListeners();
-    } on ApiException catch (e) {
-      if (generation != _generation) {
-        _loaded = true;
-        return;
-      }
-      _error = e.message;
-      if (_groups.isEmpty) await _loadCache();
-      _loaded = true;
-      notifyListeners();
+      return true;
     } catch (e) {
-      if (generation != _generation) {
-        _loaded = true;
-        return;
-      }
-      _error = '$e';
+      if (generation != _generation) return false;
+      _error = e is ApiException ? e.message : '$e';
       if (_groups.isEmpty) await _loadCache();
+      if (generation != _generation) return false;
       _loaded = true;
       notifyListeners();
+      return false;
     }
   }
 
@@ -752,6 +744,7 @@ class GroupStore extends ChangeNotifier {
 
   // 退出登录 / 离线模式：不能把上一个账号的群组留在界面上
   void reset() {
+    _loader.reset();
     _beginMutation();
     _clear();
     _loaded = false;

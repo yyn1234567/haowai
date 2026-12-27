@@ -474,6 +474,21 @@ void main() {
     expect(store.entryOf(block.id)!.conflictGroups, contains('public'));
     expect(store.entryOf(block.id)!.versionFor('public'), 0);
     expect(store.blocks.single.title, '本机');
+    final barrier = await Directory('${dir.path}/board.json.conflicts.json.tmp')
+        .create();
+    await expectLater(
+      engine.useCloud('r1'),
+      throwsA(isA<BoardStoreException>()),
+    );
+    expect(store.blocks.single.title, '本机');
+    expect(store.conflicts, isEmpty);
+    await barrier.delete();
+    await engine.useCloud('r1');
+    expect(store.blocks.single.title, '云端改过');
+    final reopened = BoardStore(file: File('${dir.path}/board.json'));
+    await reopened.load();
+    expect(reopened.conflicts.single.block.title, '本机');
+    expect(reopened.blocks.single.title, '云端改过');
   });
 
   test('别人发的公告本地修改后也能推送', () async {

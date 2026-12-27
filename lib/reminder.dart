@@ -223,6 +223,23 @@ class ReminderStore extends ChangeNotifier {
     await _saveReminders();
   }
 
+  Future<void> remapTimes(String id, Map<int, int> newStarts) async {
+    final previous = _reminders[id];
+    if (previous == null) return;
+    final next = <int, List<int>>{
+      for (final entry in previous.entries) ?newStarts[entry.key]: entry.value,
+    };
+    if (mapEquals(previous, next)) return;
+    if (next.isEmpty) {
+      _reminders.remove(id);
+    } else {
+      _reminders[id] = next;
+    }
+    _calendarRev++;
+    notifyListeners();
+    await _saveReminders();
+  }
+
   Future<void> setCustomLead(int seconds) async {
     _customLead = seconds;
     try {

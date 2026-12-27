@@ -16,6 +16,7 @@ import 'limits.dart';
 import 'links.dart';
 import 'model.dart';
 import 'native.dart';
+import 'reminder.dart';
 import 'sync_engine.dart';
 import 'theme.dart';
 import 'time_display.dart';
@@ -115,6 +116,7 @@ class _EditPageState extends State<EditPage> {
       _entries = [
         for (final t in b.times)
           _TimeEntry(
+            originalStart: t.start,
             note: TextEditingController(text: t.note),
             start: DateTime.fromMillisecondsSinceEpoch(t.start * 1000),
             end: t.isRange
@@ -352,6 +354,7 @@ class _EditPageState extends State<EditPage> {
   }
 
   Future<void> _save() async {
+    if (_saving || _picking) return;
     final title = _title.text.trim();
     final body = _body.text.trim();
     final source = _source.text.trim();
@@ -381,6 +384,10 @@ class _EditPageState extends State<EditPage> {
     final id = widget.block?.id;
     final entry = id == null ? null : boardStore.entryOf(id);
     final cloud = widget.cloud;
+    if (cloud == null && id != null && entry == null) {
+      _snack('这条公告已被删除');
+      return;
+    }
     final onBothSides =
         cloud == null && id != null && entry != null && entry.uploaded;
 
@@ -417,6 +424,8 @@ class _EditPageState extends State<EditPage> {
       target = picked;
     }
 
+    if (!mounted || _saving) return;
+    FocusScope.of(context).unfocus();
     setState(() => _saving = true);
     try {
       // 图片先写进本地图片库，拿到内容哈希文件名再存公告
@@ -429,9 +438,10 @@ class _EditPageState extends State<EditPage> {
         }
       }
 
-      if (_isNew) {
-        try {
-          await boardStore.create(
+      if (id == null) {
+        await boardStore.saveDraft(
+          Block(
+            id: '',
             title: title,
             body: body,
             times: times,
@@ -439,13 +449,8 @@ class _EditPageState extends State<EditPage> {
             attachments: _files,
             source: source,
             links: links,
-          );
-        } on BoardStoreException {
-          // 公告已经写进内存；落盘失败由首页提示并可重试，不能停在本页重复创建
-          if (!mounted) return;
-          Navigator.of(context).pop(true);
-          return;
-        }
+          ),
+        );
         if (!mounted) return;
         Navigator.of(context).pop(true);
         return;
@@ -474,10 +479,11 @@ class _EditPageState extends State<EditPage> {
       }
 
       final before = entry?.block;
+      final cloudOnly = onBothSides && target == 'cloud';
       await boardStore.update(
-        id!,
+        id,
         expectedUpdatedAt: _originalUpdatedAt,
-        cloudOnly: onBothSides && target == 'cloud',
+        cloudOnly: cloudOnly,
         localOnly: onBothSides && target == 'local',
         title: title,
         body: body,
@@ -488,6 +494,15 @@ class _EditPageState extends State<EditPage> {
         links: links,
       );
 
+      if (!cloudOnly && !_isNew) {
+        final original = widget.block!.times;
+        await reminderStore.remapTimes(id, {
+          for (final e in _entries)
+            if (e.originalStart case final start?)
+              if (original.where((t) => t.start == start).length == 1)
+                start: e.start.millisecondsSinceEpoch ~/ 1000,
+        });
+      }
       if (!onBothSides) {
         if (!mounted) return;
         Navigator.of(context).pop(true);
@@ -524,6 +539,7 @@ class _EditPageState extends State<EditPage> {
   }
 
   Future<void> _delete() async {
+    if (_saving) return;
     final block = widget.block!;
     final cloud = widget.cloud;
 
@@ -584,7 +600,7 @@ class _EditPageState extends State<EditPage> {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) return;
+        if (didPop || _saving) return;
         if (!_dirty) {
           Navigator.of(context).pop();
           return;
@@ -596,169 +612,172 @@ class _EditPageState extends State<EditPage> {
           cancelLabel: '继续编辑',
           destructive: true,
         );
-        if (leave && mounted) Navigator.of(context).pop();
+        if (leave && context.mounted) Navigator.of(context).pop();
       },
-      child: Scaffold(
-        appBar: AppBar(
-          title: Text(_isNew ? '新建公告' : '编辑公告'),
-          actions: [
-            if (!_isNew)
-              IconButton(
-                tooltip: '删除',
-                icon: Icon(
-                  Icons.delete_outline,
-                  size: 22,
-                  color: colors.danger,
-                ),
-                onPressed: _saving ? null : _delete,
+      child: ExcludeFocus(
+        excluding: _saving,
+        child: AbsorbPointer(absorbing: _saving, child: _form(colors)),
+      ),
+    );
+  }
+
+  Widget _form(AppColors colors) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(_isNew ? '新建公告' : '编辑公告'),
+        actions: [
+          if (!_isNew)
+            IconButton(
+              tooltip: '删除',
+              icon: Icon(Icons.delete_outline, size: 22, color: colors.danger),
+              onPressed: _saving ? null : _delete,
+            ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+          children: [
+            const AppLabel('标题'),
+            TextField(
+              controller: _title,
+              maxLength: 40,
+              textInputAction: TextInputAction.next,
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
+                color: colors.title,
               ),
-            const SizedBox(width: 8),
-          ],
-        ),
-        body: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-            children: [
-              const AppLabel('标题'),
-              TextField(
-                controller: _title,
-                maxLength: 40,
-                textInputAction: TextInputAction.next,
-                style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w600,
-                  color: colors.title,
-                ),
-                onChanged: (value) {
-                  if (_titleError != null && value.trim().isNotEmpty) {
-                    setState(() => _titleError = null);
-                  } else if (_titleError == null && value.trim().length >= 32) {
-                    setState(() {});
-                  }
-                },
-                buildCounter:
-                    (
-                      context, {
-                      required currentLength,
-                      required isFocused,
-                      required maxLength,
-                    }) {
-                      if (currentLength < 32) return const SizedBox.shrink();
-                      return Text(
-                        '$currentLength/$maxLength',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colors.meta.withValues(alpha: 0.7),
-                        ),
-                      );
-                    },
-                decoration: const InputDecoration(
-                  counterText: '',
-                  filled: false,
-                  border: InputBorder.none,
-                  isDense: true,
-                ),
-              ),
-              if (_titleError != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(
-                    _titleError!,
-                    style: TextStyle(fontSize: 12, color: colors.danger),
-                  ),
-                ),
-              const SizedBox(height: 20),
-              const AppLabel('内容'),
-              TextField(
-                controller: _body,
-                minLines: 10,
-                maxLines: null,
-                maxLength: maxBodyRunes,
-                // maxLength 按字形簇计数；这里显示真正的码点数
-                buildCounter:
-                    (
-                      context, {
-                      required currentLength,
-                      required isFocused,
-                      required maxLength,
-                    }) => Text(
-                      '${_body.text.runes.length}/$maxBodyRunes',
+              onChanged: (value) {
+                if (_titleError != null && value.trim().isNotEmpty) {
+                  setState(() => _titleError = null);
+                } else if (_titleError == null && value.trim().length >= 32) {
+                  setState(() {});
+                }
+              },
+              buildCounter:
+                  (
+                    context, {
+                    required currentLength,
+                    required isFocused,
+                    required maxLength,
+                  }) {
+                    if (currentLength < 32) return const SizedBox.shrink();
+                    return Text(
+                      '$currentLength/$maxLength',
                       style: TextStyle(
                         fontSize: 12,
                         color: colors.meta.withValues(alpha: 0.7),
                       ),
-                    ),
-                keyboardType: TextInputType.multiline,
-                style: TextStyle(fontSize: 15, height: 1.6, color: colors.body),
-                decoration: const InputDecoration(
-                  filled: false,
-                  border: InputBorder.none,
-                  isDense: true,
-                ),
+                    );
+                  },
+              decoration: const InputDecoration(
+                counterText: '',
+                filled: false,
+                border: InputBorder.none,
+                isDense: true,
               ),
-              const SizedBox(height: 20),
-              const AppLabel('时间'),
-              for (var i = 0; i < _entries.length; i++) _timeEntry(i),
-              if (_entries.length > 1)
-                _addRow(
-                  key: 'add_time',
-                  onPressed: _entries.length < maxTimes ? _addTime : null,
-                ),
-              const SizedBox(height: 12),
-              const _SectionLabel('附加'),
-              const SizedBox(height: 8),
-              const AppLabel('出处'),
-              _InputBox(controller: _source, maxLength: 40),
-              const SizedBox(height: 12),
-              const AppLabel('相关链接'),
-              for (var i = 0; i < _linkEntries.length; i++) _linkEntry(i),
-              if (_linkEntries.length > 1)
-                _addRow(
-                  key: 'add_link',
-                  onPressed: _linkEntries.length < 10 ? _addLink : null,
-                ),
-              const SizedBox(height: 8),
-              const AppLabel('图片'),
-              _ImageEditor(
-                api: widget.api,
-                images: _images,
-                picking: _picking,
-                onAdd: _pickImage,
-                onRemove: _removeImage,
-                onPreview: _previewImage,
-              ),
-              const SizedBox(height: 12),
-              AttachmentEditor(
-                files: _files,
-                onChanged: (files) => setState(() => _files = files),
-              ),
-            ],
-          ),
-        ),
-        bottomNavigationBar: SafeArea(
-          minimum: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-          child: SizedBox(
-            height: 48,
-            child: FilledButton(
-              onPressed: _saving ? null : _save,
-              style: FilledButton.styleFrom(
-                backgroundColor: colors.primaryButton,
-                foregroundColor: colors.primaryButtonFg,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              child: _saving
-                  ? SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: colors.primaryButtonFg,
-                      ),
-                    )
-                  : const Text('保存', style: TextStyle(fontSize: 16)),
             ),
+            if (_titleError != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  _titleError!,
+                  style: TextStyle(fontSize: 12, color: colors.danger),
+                ),
+              ),
+            const SizedBox(height: 20),
+            const AppLabel('内容'),
+            TextField(
+              controller: _body,
+              minLines: 10,
+              maxLines: null,
+              maxLength: maxBodyRunes,
+              // maxLength 按字形簇计数；这里显示真正的码点数
+              buildCounter:
+                  (
+                    context, {
+                    required currentLength,
+                    required isFocused,
+                    required maxLength,
+                  }) => Text(
+                    '${_body.text.runes.length}/$maxBodyRunes',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colors.meta.withValues(alpha: 0.7),
+                    ),
+                  ),
+              keyboardType: TextInputType.multiline,
+              style: TextStyle(fontSize: 15, height: 1.6, color: colors.body),
+              decoration: const InputDecoration(
+                filled: false,
+                border: InputBorder.none,
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 20),
+            const AppLabel('时间'),
+            for (var i = 0; i < _entries.length; i++) _timeEntry(i),
+            if (_entries.length > 1)
+              _addRow(
+                key: 'add_time',
+                onPressed: _entries.length < maxTimes ? _addTime : null,
+              ),
+            const SizedBox(height: 12),
+            const _SectionLabel('附加'),
+            const SizedBox(height: 8),
+            const AppLabel('出处'),
+            _InputBox(controller: _source, maxLength: 40),
+            const SizedBox(height: 12),
+            const AppLabel('相关链接'),
+            for (var i = 0; i < _linkEntries.length; i++) _linkEntry(i),
+            if (_linkEntries.length > 1)
+              _addRow(
+                key: 'add_link',
+                onPressed: _linkEntries.length < 10 ? _addLink : null,
+              ),
+            const SizedBox(height: 8),
+            const AppLabel('图片'),
+            _ImageEditor(
+              api: widget.api,
+              images: _images,
+              picking: _picking,
+              onAdd: _pickImage,
+              onRemove: _removeImage,
+              onPreview: _previewImage,
+            ),
+            const SizedBox(height: 12),
+            AttachmentEditor(
+              files: _files,
+              onChanged: (files) => setState(() => _files = files),
+            ),
+          ],
+        ),
+      ),
+      bottomNavigationBar: SafeArea(
+        minimum: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+        child: SizedBox(
+          height: 48,
+          child: FilledButton(
+            onPressed: _saving || _picking ? null : _save,
+            style: FilledButton.styleFrom(
+              backgroundColor: colors.primaryButton,
+              foregroundColor: colors.primaryButtonFg,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            child: _saving
+                ? SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: colors.primaryButtonFg,
+                    ),
+                  )
+                : const Text('保存', style: TextStyle(fontSize: 16)),
           ),
         ),
       ),
@@ -1086,12 +1105,14 @@ class _EditorImage {
 // 编辑页里的一个时间：说明 + 开始/结束 + 点/段类型
 class _TimeEntry {
   _TimeEntry({
+    this.originalStart,
     required this.note,
     required this.start,
     required this.end,
     required this.isRange,
   });
 
+  final int? originalStart;
   final TextEditingController note;
   DateTime start;
   DateTime end;

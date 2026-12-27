@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 
 import 'model.dart';
 import 'sync_revisions.dart';
+import 'sync_metrics.dart';
 
 // 正式包走线上地址；--dart-define=SERVER=... 可在电脑上联调
 const kDefaultServer = String.fromEnvironment(
@@ -274,8 +275,14 @@ class Api {
       throw ApiException('安装包缺少访问密钥，请重新安装');
     }
     _active++;
+    final metrics = SyncMetrics.current;
+    metrics?.requests++;
+    var success = false;
     try {
-      return await f().timeout(timeout);
+      final response = await f().timeout(timeout);
+      success = _ok(response);
+      metrics?.bytes += response.bodyBytes.length;
+      return response;
     } on TimeoutException {
       _resetPending = true;
       throw ApiException('连接超时，请检查网络');
@@ -285,6 +292,7 @@ class Api {
       _resetPending = true;
       throw ApiException('无法连接服务器');
     } finally {
+      if (!success) metrics?.failed = true;
       _active--;
       if (_active == 0 && _resetPending) {
         _resetPending = false;
@@ -548,6 +556,7 @@ class Api {
       throw ApiException('服务器返回了看不懂的内容');
     }
     final rawItems = (data['items'] as List?) ?? const [];
+    if (rawItems.isNotEmpty) SyncMetrics.current?.changed = true;
     final items = rawItems
         .whereType<Map>()
         .map((e) => RemoteBlock.fromJson(Map<String, dynamic>.from(e)))

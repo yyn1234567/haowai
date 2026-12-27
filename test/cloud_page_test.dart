@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:haowai/board_store.dart';
 import 'package:haowai/cloud_page.dart';
 import 'package:haowai/cloud_store.dart';
+import 'package:haowai/cloud_tile.dart';
 import 'package:haowai/model.dart';
 import 'package:haowai/sync_engine.dart';
 import 'package:haowai/theme.dart';
@@ -40,6 +41,7 @@ CloudEntry _tombstone(String id) => CloudEntry(
 Future<void> _pump(
   WidgetTester tester,
   List<CloudItem> items, {
+  ValueChanged<ConflictCopy>? onOpenConflict,
   List<ConflictCopy> conflicts = const [],
   Set<String> hiddenIds = const {},
   Map<String, String> groupNames = const {},
@@ -58,6 +60,7 @@ Future<void> _pump(
           onOpen: (_) {},
           hiddenIds: hiddenIds,
           groupNameOf: (id) => groupNames[id] ?? '',
+          onOpenConflict: onOpenConflict,
           conflicts: conflicts,
           onClearConflicts: () async {},
         ),
@@ -226,4 +229,65 @@ void main() {
     expect(find.text('两个群公告'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('冲突记录打开原稿', (tester) async {
+    ConflictCopy? opened;
+    final copy = ConflictCopy(time: 10, block: _b('a', '副本', 12), reason: '冲突');
+    await _pump(
+      tester,
+      [],
+      conflicts: [copy],
+      onOpenConflict: (c) => opened = c,
+    );
+    await tester.tap(find.text('副本'));
+    expect(opened, same(copy));
+  });
+
+  testWidgets('隐藏所选群最后一项回到全部并收起群筛选', (tester) async {
+    final items = [
+      for (final id in ['甲', '乙'])
+        CloudItem(
+          tag: CloudTag.added,
+          entry: _live(_b(id, '公告$id', 10)),
+          groupIds: {id},
+        ),
+    ];
+    const names = {'甲': '甲群', '乙': '乙群'};
+    await _pump(tester, items, groupNames: names);
+    await tester.tap(find.text('甲群'));
+    await tester.pumpAndSettle();
+    expect(find.text('公告乙'), findsNothing);
+    await _pump(tester, items, groupNames: names, hiddenIds: {'甲'});
+    await tester.pumpAndSettle();
+    expect(find.text('公告乙'), findsOneWidget);
+    expect(find.text('全部'), findsNothing);
+    expect(find.text('甲群'), findsNothing);
+  });
+
+  for (final count in [50, 500]) {
+    testWidgets('云端 $count 条按需构建且重建后恢复位置', (tester) async {
+      final items = List.generate(
+        count,
+        (i) =>
+            CloudItem(tag: CloudTag.added, entry: _live(_b('$i', '公告$i', 100))),
+      );
+      await _pump(tester, items);
+      expect(find.byType(CloudTile).evaluate().length, lessThan(30));
+      final scroll = find
+          .descendant(
+            of: find.byType(CustomScrollView),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      final position = tester.state<ScrollableState>(scroll).position;
+      position.jumpTo(600);
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        MaterialApp(theme: darkTheme, home: const Scaffold()),
+      );
+      await _pump(tester, items);
+      await tester.pumpAndSettle();
+      expect(tester.state<ScrollableState>(scroll).position.pixels, 600);
+    });
+  }
 }

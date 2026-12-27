@@ -154,6 +154,75 @@ void main() {
     groupStore.reset();
   });
 
+  test('冲突副本写失败保持原记录，重试另存后独立且仅本地', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-conflict-');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = await _store(dir);
+    final original = await store.create(
+      title: '现有',
+      body: '云端',
+      times: [const BlockTime(start: 200)],
+    );
+    final old = _b(original.id, '旧稿', 100, body: '原正文');
+    await store.addConflictCopy(old);
+    final barrier = await Directory('${dir.path}/board.json.conflicts.json.tmp')
+        .create();
+    await expectLater(
+      store.clearConflicts(),
+      throwsA(isA<BoardStoreException>()),
+    );
+    await expectLater(
+      store.addConflictCopy(original),
+      throwsA(isA<BoardStoreException>()),
+    );
+    expect(store.conflicts.single.block.body, '原正文');
+    await barrier.delete();
+    final saved = await store.saveConflictLocally(store.conflicts.single);
+    expect(saved.id, isNot(original.id));
+    final reopened = await _store(dir);
+    final entry = reopened.entryOf(saved.id)!;
+    expect(entry.announcementId, saved.id);
+    expect(entry.block.body, '原正文');
+    expect(entry.localOnly, isTrue);
+    expect(entry.syncIds, isEmpty);
+    expect(reopened.entryOf(original.id)!.block.body, '云端');
+    expect(reopened.conflicts.single.block.body, '原正文');
+    await reopened.clearConflicts();
+    expect((await _store(dir)).conflicts, isEmpty);
+  });
+
+  test('编辑失败保留原稿和绑定，重试新建不重复', () async {
+    final dir = await Directory.systemTemp.createTemp('haowai-draft-');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = await _store(dir);
+    final first = await store.saveDraft(_b('a', '原稿', 100));
+    final entry = store.entryOf(first.id)!;
+    entry.syncIds['public'] = 'remote';
+    entry.syncVersions['public'] = 1;
+    await store.flush();
+    final barrier = await Directory('${dir.path}/board.json.tmp').create();
+    final draft = _b('b', '新稿', 200);
+    await expectLater(
+      store.update(
+        first.id,
+        title: '改期',
+        body: '',
+        times: draft.times,
+        localOnly: true,
+      ),
+      throwsA(isA<BoardStoreException>()),
+    );
+    expect(store.entryOf(first.id)!.block.title, '原稿');
+    expect(store.entryOf(first.id)!.syncIds['public'], 'remote');
+    await expectLater(
+      store.saveDraft(draft),
+      throwsA(isA<BoardStoreException>()),
+    );
+    await barrier.delete();
+    await store.saveDraft(draft);
+    expect((await _store(dir)).blocks.length, 2);
+  });
+
   test('本机新建、排序、删除都落盘，重开还在', () async {
     final dir = await Directory.systemTemp.createTemp('haowai-store-');
     addTearDown(() => dir.delete(recursive: true));

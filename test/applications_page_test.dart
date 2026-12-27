@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:haowai/account.dart';
@@ -13,6 +15,25 @@ class _MessagesApi extends Api {
   _MessagesApi() : super('http://fake');
 
   bool failDelete = false;
+  bool failGroups = false;
+  bool failPopups = false;
+  Completer<void>? gate;
+
+  @override
+  Future<Map<String, dynamic>> groups() async {
+    await gate?.future;
+    if (failGroups) throw ApiException('加载失败');
+    return {'groups': []};
+  }
+
+  @override
+  Future<List<PopupItem>> popups({
+    required String device,
+    bool inbox = false,
+  }) async {
+    if (failPopups) throw ApiException('加载失败');
+    return const [];
+  }
 
   @override
   Future<void> clearMessages() async {}
@@ -91,6 +112,7 @@ void main() {
 
   tearDown(() async {
     groupStore.apiForTest = null;
+    popupInbox.apiForTest = null;
     popupInbox.reset();
     popupReads.resetForTest();
     groupStore.reset();
@@ -143,10 +165,36 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final failGroups in [true, false]) {
+    testWidgets('消息中心首次加载与部分失败重试，群组失败 $failGroups', (tester) async {
+      groupStore.reset();
+      popupInbox.reset();
+      final api = _MessagesApi()
+        ..gate = Completer<void>()
+        ..failGroups = failGroups
+        ..failPopups = !failGroups;
+      groupStore.apiForTest = popupInbox.apiForTest = api;
+      await tester.pumpWidget(
+        MaterialApp(theme: lightTheme, home: const ApplicationsPage()),
+      );
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.text('暂无消息'), findsNothing);
+      api.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('重试'), findsOneWidget);
+      expect(find.text('暂无消息'), findsNothing);
+      api.failGroups = api.failPopups = false;
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(find.text('暂无消息'), findsOneWidget);
+    });
+  }
+
   testWidgets('没有消息时显示空状态，清除按钮仍在', (tester) async {
     groupStore.reset();
     groupStore.applyRaw({'groups': []});
     popupInbox.reset();
+    groupStore.apiForTest = popupInbox.apiForTest = _MessagesApi();
     await _pump(tester);
 
     expect(find.text('暂无消息'), findsOneWidget);
